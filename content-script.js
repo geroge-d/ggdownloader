@@ -777,7 +777,8 @@ const RUNNING_MAX_DAYS = 30;
  * 下次同步要把早已下过的 93 天全部重下）。这里逐天看：同步记录之后的每一天都下过了
  * （或确认那天没打牌）才往前推，手牌只看 GG 保留的 3 个月内；遇到没覆盖的那天就停在它前一天。
  * 标着"没下到"的趟不会因此被跳过：它们还在下载记录里，同步结束的核对会补下（补到这次同步的终点为止）。
- * 同步开始前和实时GTO 确认完整后各调一次。
+ * 只认数据确实进了实时GTO 的日期（下载记录的 confirmed：核对通过且导入完成，或确认无数据）。
+ * 同步过程中不推进同步记录，同步开始前和实时GTO 确认完整、导入完成后各调一次。
  */
 async function advanceWatermarkByLedger(pageType, syncTo, why) {
   try {
@@ -792,21 +793,23 @@ async function advanceWatermarkByLedger(pageType, syncTo, why) {
 async function advanceWatermarkByLedgerOnce(pageType, syncTo, why) {
   if (!pageType || !syncTo || !GG_LEDGER) return;
   const saved = await GG_SYNC.get(pageType);
-  const from = saved.lastSyncedDate;
-  if (!from || from >= syncTo) return;
+  // 从同步记录的下一天逐天看。第一次同步（没有记录）、或记录已超出 GG 的窗口（中间那段 GG 删了）：
+  // 从这次同步的起点看 —— 同步过程中不再推进同步记录，这两种情况只能在这里推
+  const plan = L.planSync(saved.lastSyncedDate, L.today(), pageType);
+  if (plan.nothingToDo) return;
+  const was = saved.lastSyncedDate;
+  const from = L.fmt(new Date(L.parse(plan.from).getTime() - L.MS_PER_DAY));
+  if (from >= syncTo) return;
   const list = await GG_LEDGER.getAll();
   const cats = GG_LEDGER.summarize(list).filter((c) => c.pageType === pageType);
+  // 只认数据确实进了实时GTO 的日期（核对通过、导入完成，或确认无数据）；
+  // 还缺着的、没核对的、还在导入的都不算：同步记录停在它前面，等齐了再推
   const covered = (kind) => {
     const c = cats.find((x) => x.kind === kind);
-    const days = (ranges, fn) => {
-      for (const r of ranges || []) {
-        for (let t = L.parse(r.from).getTime(); t <= L.parse(r.to).getTime(); t += L.MS_PER_DAY) fn(L.fmt(new Date(t)));
-      }
-    };
     const set = new Set();
-    days(c && c.covered, (d) => set.add(d));
-    // 还缺着的（没下到、没补上）不算下过：同步记录停在它前面，补齐核对通过后再推
-    days(c && c.pending, (d) => set.delete(d));
+    for (const r of (c && c.confirmed) || []) {
+      for (let t = L.parse(r.from).getTime(); t <= L.parse(r.to).getTime(); t += L.MS_PER_DAY) set.add(L.fmt(new Date(t)));
+    }
     return set;
   };
   // 有比赛还没打完的那天：以后没有一条不带 runningFrom 的新记录（比赛结束后重下的）盖过它，就不能越过。
@@ -836,7 +839,7 @@ async function advanceWatermarkByLedgerOnce(pageType, syncTo, why) {
   if (last > from) {
     await GG_SYNC.advance(pageType, last, {});
     currentStatus.lastSyncedDate = last;
-    log(`${why}，同步记录从 ${from} 推进到 ${last}` +
+    log(`${why}，同步记录从 ${was || '(未同步)'} 推进到 ${last}` +
       (last < syncTo ? `（${L.fmt(new Date(L.parse(last).getTime() + L.MS_PER_DAY))} 起还没有下载记录，下次从那里继续）` : ''), "ledger");
   }
 }
@@ -884,13 +887,13 @@ async function runAutomation() {
       }
       if (syncTo && reached && reached < syncTo) {
         const next = L.fmt(new Date(L.parse(reached).getTime() + L.MS_PER_DAY));
-        const message = `已下载的都核对完整，但 ${next} 起还没有下载，同步记录停在 ${reached}，再点一次开始同步会从那里继续`;
+        const message = `已下载的都核对完整、导入完了，但 ${next} 起还没有下载，同步记录停在 ${reached}，再点一次开始同步会从那里继续`;
         logWarning(message, "runAutomation");
         updateStatus("warning", message);
         return;
       }
-      logSuccess("全部完成：实时GTO 已确认下载完整", "runAutomation");
-      updateStatus("success", "全部完成：实时GTO 已确认下载完整");
+      logSuccess("全部完成：实时GTO 已确认下载完整、全部导入", "runAutomation");
+      updateStatus("success", "全部完成：实时GTO 已确认下载完整、全部导入");
     } else {
       updateStatus("warning", done.message);
     }
@@ -946,6 +949,56 @@ async function markUnverifiedAsMissing(pageType) {
     });
   }));
   return n;
+}
+
+// 核对只数文件里有几手，导入数据库在实时GTO 后台跑（上万手要几分钟）。同步记录只按导入完成的日期推进，
+// 所以核对完还要等导入：还在导入的文件数在减少、或实时GTO 正在处理文件，都算有进展，接着等；
+// 连续这么久毫无动静才停（同步记录不推进，下次同步开始时会再问一次）。
+const IMPORT_NO_PROGRESS_MS = (typeof window !== 'undefined' && window.__ggTestImportNoProgressMs) || 5 * 60 * 1000;
+
+/**
+ * 等实时GTO 把核对通过的文件导入完。返回 refreshImports 的结果：
+ *   waiting 还没导入完的文件数（0 = 都导完了）  bad 导入失败的
+ *   status 'done' / 'nothing'（没有要等的）/ 'not_connected' / 'error' / 'outdated'；timedOut 等太久没进展
+ */
+async function waitForImports() {
+  let r = await sendToBackground({ action: 'rtgtoImports' });
+  if (!r || r.status !== 'done' || !r.waiting) return r;
+  const started = Date.now();
+  let lastChange = Date.now();
+  let lastSig = '';
+  showVerifyModal();
+  try {
+    for (;;) {
+      const secs = Math.round((Date.now() - started) / 1000);
+      const sig = `${r.waiting}|${r.processed}|${r.total}`;
+      if (sig !== lastSig || r.importing) {
+        lastSig = sig;
+        lastChange = Date.now();
+      }
+      if (Date.now() - lastChange > IMPORT_NO_PROGRESS_MS) {
+        logWarning(`等了 ${secs} 秒，实时GTO 还有 ${r.waiting} 个文件没导入完，而且毫无进展，先停止等待`, "ledger");
+        return Object.assign({}, r, { timedOut: true });
+      }
+      const inFile = r.importing && r.total > 0;
+      updateVerifyModal({
+        text: `实时GTO 正在把 ${r.waiting} 个文件导入数据库` +
+          `${inFile ? `（第 ${Math.min(r.processed + 1, r.total)} / ${r.total} 个）` : ''}，已等 ${secs} 秒`,
+        file: '',
+        fraction: inFile ? r.processed / r.total : null,
+        sub: '下载已核对完整，等手牌导入数据库后才推进同步日期',
+      });
+      if (secs === 0 || secs % 30 < VERIFY_POLL_MS / 1000) log(`等实时GTO 导入：还有 ${r.waiting} 个文件`, "ledger");
+      await wait(VERIFY_POLL_MS);
+      if (stopFlag) return r;
+      const next = await sendToBackground({ action: 'rtgtoImports' });
+      // 导入上万手时实时GTO 可能一时顾不上回应：保留上次的数，接着等（没进展的计时照走）
+      if (next && next.status === 'done') r = next;
+      else if (!next || next.status !== 'error' && next.status !== 'not_connected') return next;
+    }
+  } finally {
+    hideVerifyModal();
+  }
 }
 
 // —— 等实时GTO 核对时的模态进度框 ——
@@ -1193,6 +1246,21 @@ async function completenessPhase(pageType, syncTo) {
     if (v.timedOut) {
       const n = await markUnverifiedAsMissing(pageType);
       if (n) logWarning(`还有 ${n} 个下载没核对完，当作没下到，直接重新下载这几段`, "ledger");
+    }
+
+    // 核对通过只说明文件里条数对；手牌进了实时GTO 的数据库才算数，等它导完
+    const imp = await waitForImports();
+    if (stopFlag) return { confirmed: false, message: '已停止' };
+    if (imp && imp.waiting) {
+      const message = imp.timedOut
+        ? `实时GTO 还有 ${imp.waiting} 个文件没导入完（长时间没有进展），同步日期先不推进；导入完后再点一次开始同步`
+        : `没能确认实时GTO 导入完成（${imp.status === 'not_connected' ? '实时GTO 没有回应' : imp.error || imp.status}），` +
+          `还有 ${imp.waiting} 个文件，同步日期先不推进；稍后再点一次开始同步`;
+      logWarning(message, "ledger");
+      return { confirmed: false, message };
+    }
+    if (imp && imp.bad) {
+      logWarning(`实时GTO 有 ${imp.bad} 个文件导入失败（没进数据库），这几段日期按没下到处理`, "ledger");
     }
 
     const plan = await planRepairFor(pageType, syncTo);
@@ -2465,8 +2533,15 @@ async function loopDownload(opts = {}) {
   const wantSummary = !opts.kinds || opts.kinds.includes('summary');
   const wantHistory = !opts.kinds || opts.kinds.includes('history');
 
-  // 之前下过、但因为中途有批次失败没推进同步记录的日期：先按下载记录推过去，免得整段重下
-  if (!repair) await advanceWatermarkByLedger(pageType, L.fmt(L.today()), '按下载记录这些日期都已经下过');
+  // 之前下过、但当时没推进同步记录的日期（上次中途停了、没等到核对或导入完、或中途有批次失败）：
+  // 同步过程中不推进同步记录，所以先把还没核对的下载交给实时GTO 核一遍、等导入完，
+  // 再按下载记录推过去，免得整段重下
+  if (!repair) {
+    await verifyWithRtgto();
+    await waitForImports();
+    if (stopFlag) { currentStatus.isRunning = false; return; }
+    await advanceWatermarkByLedger(pageType, L.fmt(L.today()), '按下载记录这些日期都已经下过、导入完了');
+  }
   // 同步区间不再由用户选，而是"上次同步到哪天的第二天 ~ 今天"。
   // 同步记录在实时GTO 里，读不到就不开始：不知道从哪天起，绝不能当成没同步过从头重下
   let saved = {};
@@ -2813,7 +2888,6 @@ async function loopDownload(opts = {}) {
     // 循环条件是游标位置，所以任何 continue 之前都必须先推进游标，
     // 否则会死循环卡在同一段日期上（缩小跨度重试是唯一例外）。
     let advanced = false;
-    let committedThisBatch = false;
     let batchDownloaded = false;   // 这一批点了下载（不是确认没数据），只用于出错时的提示
     let batchRows = 0;
     let batchSummary = 0;
@@ -2867,15 +2941,13 @@ async function loopDownload(opts = {}) {
         概要: batchSummary,
         手牌: batchHistory,
         结局: status,
-        已推进水位线: committedThisBatch,
         说明: note || "",
       };
       journal.push(entry);
-      const fn = committedThisBatch ? log : logWarning;
+      const fn = status === '完成' || status === '无数据' ? log : logWarning;
       fn(
         `批次 ${batchNo} 结束 [${status}]：${startStr} ~ ${endStr}，` +
-        `${batchRows} 行 / 概要 ${batchSummary} / 手牌 ${batchHistory}，` +
-        `水位线${committedThisBatch ? "已推进" : "未推进"}${note ? "（" + note + "）" : ""}`,
+        `${batchRows} 行 / 概要 ${batchSummary} / 手牌 ${batchHistory}${note ? "（" + note + "）" : ""}`,
         "batch"
       );
     };
@@ -2906,47 +2978,27 @@ async function loopDownload(opts = {}) {
       dumpJournal();
     };
 
-    // 只在这一批真的走完下载流程后才推进水位线。
-    // 失败/跳过的批次绝不能推进 —— 否则下次同步会从它后面开始，
-    // 这几天就被永久漏掉了。
-    // downloaded：这一批是否真的下载了数据（无数据批次只推进水位线，不算数据同步）
+    // 同步记录不在这里推进：点了下载只说明点了，文件到没到、手牌进没进实时GTO 都还不知道
+    // （线上 1.3.10：每批点完就推，25 次下载都核对完整，手牌列表却是空的）。
+    // 同步结束后实时GTO 核对完整、每个文件都导入完，才按下载记录（只认已入库的）统一推进，
+    // 见 completenessPhase / advanceWatermarkByLedger。
+    // 这里只剩一件事：本批有比赛还没打完、而且它开始在之前的日期里 —— 同步记录要是已经越过它，退回去。
+    // downloaded：这一批是否真的下载了数据（无数据批次不算数据同步）
     const commit = async (downloaded) => {
       syncedBatches++;
       batchDownloaded = !!downloaded;
-      // 补下载补的是水位线以内的旧日期，水位线本来就在它后面，不能动
-      if (repair) return;
-      if (!contiguous) {
-        logWarning(`本批成功但前面有批次失败，暂不推进同步记录（仍停在失败点之前）`, "loopDownload");
-        return;
+      if (repair || !batchRunningFrom || runningHold) return;
+      runningHold = batchRunningFrom;
+      const keep = L.fmt(new Date(L.parse(batchRunningFrom).getTime() - L.MS_PER_DAY));
+      if (batchRunningFrom < startStr) {
+        await GG_SYNC.rewind(pageType, keep);
+        if (!currentStatus.lastSyncedDate || currentStatus.lastSyncedDate > keep) currentStatus.lastSyncedDate = keep;
       }
-      if (runningHold) {
-        log(`${runningHold} 有比赛还没打完，本批下载了但不推进同步记录`, "loopDownload");
-        return;
-      }
-      if (batchRunningFrom) {
-        // 已经结束的那几天照常推进；没打完的那天起不推进，下次同步从那天起重下
-        runningHold = batchRunningFrom;
-        const keep = L.fmt(new Date(L.parse(batchRunningFrom).getTime() - L.MS_PER_DAY));
-        if (batchRunningFrom < startStr) {
-          // 那场比赛开始在上一批的日期里，上一批已经推过去了：退回它前一天
-          await GG_SYNC.rewind(pageType, keep);
-          currentStatus.lastSyncedDate = keep;
-        } else if (keep >= startStr) {
-          await GG_SYNC.advance(pageType, keep, { batches: 1, days: L.diffDays(L.parse(keep), roundStart) + 1, downloaded: !!downloaded });
-          currentStatus.lastSyncedDate = keep;
-          committedThisBatch = true;
-        }
-        logWarning(
-          `${batchRunningFrom} 有比赛还没打完：已下载的照样保留，同步记录停在 ${committedThisBatch || batchRunningFrom < startStr ? keep : '原处'}，` +
-          `比赛结束后再同步会从 ${batchRunningFrom} 起重下`,
-          "loopDownload"
-        );
-        return;
-      }
-      await GG_SYNC.advance(pageType, endStr, { batches: 1, days: batchDays, downloaded: !!downloaded });
-      currentStatus.lastSyncedDate = endStr;
-      committedThisBatch = true;
-      log(`同步记录已推进到 ${endStr}`, "loopDownload");
+      logWarning(
+        `${batchRunningFrom} 有比赛还没打完：已下载的照样保留，同步记录最多推到 ${keep}，` +
+        `比赛结束后再同步会从 ${batchRunningFrom} 起重下`,
+        "loopDownload"
+      );
     };
 
     try {
@@ -3563,22 +3615,17 @@ async function loopDownload(opts = {}) {
     return { ok };
   }
   const finalState = await GG_SYNC.get(pageType).catch(() => ({ lastSyncedDate: currentStatus.lastSyncedDate }));
-  if (contiguous && runningHold) {
+  if (contiguous) {
     logSuccess(
-      `同步完成：${plan.from} ~ ${plan.to}，共 ${syncedBatches} 批 ${doneDays} 天。` +
-      `${runningHold} 有比赛还没打完，同步记录停在 ${finalState.lastSyncedDate || '(未推进)'}，比赛结束后再同步会从 ${runningHold} 起重下`,
-      "loopDownload"
-    );
-  } else if (contiguous) {
-    logSuccess(
-      `同步完成：${plan.from} ~ ${plan.to}，共 ${syncedBatches} 批 ${doneDays} 天。` +
-      `下次将从 ${finalState.lastSyncedDate || plan.from} 的第二天继续`,
+      `下载完成：${plan.from} ~ ${plan.to}，共 ${syncedBatches} 批 ${doneDays} 天。` +
+      `同步记录还停在 ${finalState.lastSyncedDate || '(未同步)'}，等实时GTO 核对完整、导入完成后再推进` +
+      (runningHold ? `（${runningHold} 有比赛还没打完，最多推到它前一天）` : ''),
       "loopDownload"
     );
   } else {
     logWarning(
-      `同步中途有失败批次，同步记录停在 ${finalState.lastSyncedDate || '(未推进)'}。` +
-      `重新点一次同步会从那里接着补。`,
+      `同步中途有失败批次，同步记录停在 ${finalState.lastSyncedDate || '(未同步)'}；` +
+      `核对完成后只推进到失败点之前，重新点一次同步会从那里接着补。`,
       "loopDownload"
     );
   }
@@ -3851,10 +3898,10 @@ function sendMessage(action, data = {}) {
         'color:#2563eb;font-weight:bold'
       );
       console.table(j.journal);
-      const notCommitted = j.journal.filter(e => !e['已推进水位线']);
-      if (notCommitted.length) {
-        console.warn(`其中 ${notCommitted.length} 批没有推进水位线，重新同步会从那里接着补：`);
-        console.table(notCommitted);
+      const notDone = j.journal.filter(e => e['结局'] !== '完成' && e['结局'] !== '无数据');
+      if (notDone.length) {
+        console.warn(`其中 ${notDone.length} 批没有走完，同步记录停在它们之前，重新同步会从那里接着补：`);
+        console.table(notDone);
       }
     });
   };

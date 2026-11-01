@@ -739,6 +739,8 @@ function renderLedger(list) {
     if (c.verifyBad) vf.push(`<span class="bad">${escapeHtml(t('ledger_verified_bad', { n: c.verifyBad }))}</span>`);
     if (c.interrupted) vf.push(`<span class="bad">${escapeHtml(t('ledger_interrupted', { n: c.interrupted }))}</span>`);
     if (c.unverified && c.downloadClicks) vf.push(escapeHtml(t('ledger_unverified', { n: c.unverified })));
+    if (c.importing) vf.push(escapeHtml(t('ledger_importing', { n: c.importing })));
+    if (c.importBad) vf.push(`<span class="bad">${escapeHtml(t('ledger_import_bad', { n: c.importBad }))}</span>`);
     const vfLine = vf.length ? `<div class="vf">${vf.join(' · ')}</div>` : '';
     return (
       `<div class="ledger-row">` +
@@ -1024,10 +1026,13 @@ function renderRtgto() {
   }
   const pending = sum('pending');
   const waiting = sum('unverified');
+  // 核对通过还不够：手牌进了实时GTO 的数据库才算完整
+  const importing = sum('importing');
   const parts = [escapeHtml(t('rtgto_cat_clicks', { n: clicks }))];
   if (pending) parts.push(`<span class="bad">${escapeHtml(t('rtgto_cat_pending', { n: pending }))}</span>`);
   if (waiting) parts.push(escapeHtml(t('rtgto_cat_waiting', { n: waiting })));
-  if (!pending && !waiting) parts.push(`<span class="ok">${escapeHtml(t('rtgto_cat_all_ok'))}</span>`);
+  if (importing) parts.push(escapeHtml(t('rtgto_cat_importing', { n: importing })));
+  if (!pending && !waiting && !importing) parts.push(`<span class="ok">${escapeHtml(t('rtgto_cat_all_ok'))}</span>`);
   let html = parts.join(' · ');
   if (r && r.imported && (r.imported.newHands || r.imported.mttSessions)) {
     html += `<div class="muted" style="font-size:11px;margin-top:2px">${escapeHtml(t('rtgto_result_imported', { hands: r.imported.newHands || 0, mtt: r.imported.mttSessions || 0 }))}</div>`;

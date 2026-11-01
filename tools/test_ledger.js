@@ -18,6 +18,12 @@ const covered = (list, kind) => {
   return c ? c.covered.map((r) => `${r.from}~${r.to}`) : [];
 };
 const WHOLE = ["2026-09-05~2026-09-10"];
+// 同步记录只按 confirmed 推进：核对通过、而且导入完成
+const confirmed = (list, kind) => {
+  const c = L.summarize(list).find((x) => x.kind === kind);
+  return c ? c.confirmed.map((r) => `${r.from}~${r.to}`) : [];
+};
+const ok = (imp) => Object.assign({ status: "ok" }, imp ? { import: imp } : {});
 
 const cases = {
   "普通记录算下过": () => {
@@ -61,6 +67,47 @@ const cases = {
       rec({ kind: "history", runId: "r2", chunk: "2", rowRange: "101-200", chunkOf: 200 }),
     ];
     assert.deepStrictEqual(covered(list, "history"), []);
+  },
+  "点了下载但实时GTO 还没核对：算下过，不算入库": () => {
+    const list = [rec({ kind: "history", clickedAtMs: 1 })];
+    assert.deepStrictEqual(covered(list, "history"), WHOLE);
+    assert.deepStrictEqual(confirmed(list, "history"), []);
+  },
+  "核对通过、还在导入：不算入库": () => {
+    const list = [rec({ kind: "history", clickedAtMs: 1, verify: ok({ state: "queued" }) })];
+    assert.deepStrictEqual(confirmed(list, "history"), []);
+    assert.strictEqual(L.summarize(list)[0].importing, 1);
+  },
+  "核对通过、导入完成（或部分失败）：算入库": () => {
+    assert.deepStrictEqual(confirmed([rec({ kind: "history", clickedAtMs: 1, verify: ok({ state: "done", hands: 5 }) })], "history"), WHOLE);
+    assert.deepStrictEqual(confirmed([rec({ kind: "history", clickedAtMs: 1, verify: ok({ state: "partial", hands: 5 }) })], "history"), WHOLE);
+  },
+  "旧版实时GTO 不报导入：核对通过就算": () => {
+    assert.deepStrictEqual(confirmed([rec({ kind: "history", clickedAtMs: 1, verify: ok() })], "history"), WHOLE);
+  },
+  "导入失败：按没下到算，要补": () => {
+    const list = [rec({ kind: "history", clickedAtMs: 1, verify: ok({ state: "failed", hands: 0 }) })];
+    const c = L.summarize(list)[0];
+    assert.deepStrictEqual(c.confirmed, []);
+    assert.deepStrictEqual(c.pending.map((r) => `${r.from}~${r.to}`), WHOLE);
+    assert.strictEqual(c.importBad, 1);
+  },
+  "导入失败后补下载导入完成：算入库": () => {
+    const list = [
+      rec({ kind: "history", clickedAtMs: 1, verify: ok({ state: "failed" }) }),
+      rec({ kind: "history", runId: "repair", clickedAtMs: 2, verify: ok({ state: "done" }) }),
+    ];
+    assert.deepStrictEqual(confirmed(list, "history"), WHOLE);
+  },
+  "分趟一趟导入完、另一趟还在导入：不算": () => {
+    const list = [
+      rec({ kind: "history", clickedAtMs: 1, chunk: "1", rowRange: "1-100", chunkOf: 200, chunkDone: true, verify: ok({ state: "done" }) }),
+      rec({ kind: "history", clickedAtMs: 2, chunk: "2", rowRange: "101-200", chunkOf: 200, chunkDone: true, verify: ok({ state: "queued" }) }),
+    ];
+    assert.deepStrictEqual(confirmed(list, "history"), []);
+  },
+  "确认无数据：算入库": () => {
+    assert.deepStrictEqual(confirmed([rec({ kind: "history", status: "no_data" })], "history"), WHOLE);
   },
 };
 

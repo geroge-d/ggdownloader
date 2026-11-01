@@ -27,7 +27,8 @@
   // 超过上限时删最旧的，但"没下到 / 失败"的记录留到最后才删：补下载清单靠它们，
   // 删掉了那段日期就再也不会被补（重启浏览器也不会丢，记录都在本地存储里）
   function trimOldest(list, n) {
-    const bad = (e) => e.status === "failed" || (e.verify && VERIFY_BAD.includes(e.verify.status));
+    const bad = (e) => e.status === "failed" || (e.verify && VERIFY_BAD.includes(e.verify.status)) ||
+      IMPORT_BAD.includes(importState(e));
     for (let i = 0; i < list.length && n > 0; ) {
       if (!bad(list[i])) { list.splice(i, 1); n--; } else i++;
     }
@@ -79,6 +80,28 @@
 
   // 实时GTO核对后判定为"没下到"的状态；count_diff 只是条数对不上，算警告不算缺
   const VERIFY_BAD = ["interrupted", "not_detected", "file_missing", "unreadable", "wrong_kind", "wrong_range"];
+  const VERIFY_OK = ["ok", "count_diff"];
+
+  // 实时GTO（protocol 3 起）核对通过后还要导入数据库，核对结果带 import.state：
+  //   queued 还在排队/导入中   done 全部入库   partial 入库了但有部分失败
+  //   failed 一手都没进库       missing 没导入、文件也没了
+  // 旧版实时GTO 不报导入，没有 import 字段：核对通过就算数（和以前一样）。
+  const IMPORT_WAITING = ["queued", "unknown"];
+  const IMPORT_BAD = ["failed", "missing"];
+  const importState = (e) => (e.verify && e.verify.import && e.verify.import.state) || null;
+
+  /**
+   * 这条下载的数据是不是确实进了实时GTO：核对通过，而且导入完成（实时GTO 报了导入的话）。
+   * 同步记录只按这种记录推进 —— 点了下载、甚至核对过条数，都不等于手牌已经在库里
+   * （线上 1.3.10：25 次下载全部核对完整，手牌列表却是空的，同步记录照样推到了今天）。
+   * 旧版本记的（没有点击时间，没法核对）照旧算。
+   */
+  function importedOk(e) {
+    if (!e.clickedAtMs) return true;
+    if (!e.verify || !VERIFY_OK.includes(e.verify.status)) return false;
+    const st = importState(e);
+    return !st || st === "done" || st === "partial";
+  }
 
   /**
    * 一条记录"实际上"算什么：点了下载但浏览器下载中断、或实时GTO核对没找到文件，
@@ -87,6 +110,8 @@
   function effectiveStatus(e) {
     if (e.status !== "clicked") return e.status;
     if (e.verify && VERIFY_BAD.includes(e.verify.status)) return "failed";
+    // 核对通过但导入失败（或没导入文件就没了）：数据不在库里，和没下到一样要重下
+    if (IMPORT_BAD.includes(importState(e))) return "failed";
     if (e.download && e.download.state === "interrupted") return "failed";
     return "clicked";
   }
@@ -194,7 +219,11 @@
     },
 
     VERIFY_BAD,
+    IMPORT_WAITING,
+    IMPORT_BAD,
     effectiveStatus,
+    importedOk,
+    importState,
 
     /** 等下载开始的宽限期从哪儿算：点击时刻；配错类型被解开后从解开时重新算。 */
     graceStart(e) {
@@ -257,6 +286,7 @@
      *   covered   点过下载或确认无数据的日期（扩展认为处理过的）
      *   clicked   点过下载的日期
      *   pending   失败过、而且之后也没补上的日期 —— 一定缺数据
+     *   confirmed 数据确实进了实时GTO 的日期（核对通过且导入完成，或确认无数据）—— 同步记录只按它推进
      */
     summarize(list) {
       const out = [];
@@ -307,6 +337,17 @@
             for (const d of daySet([f])) if (!cover.has(d)) pendingDays.add(d);
           }
 
+          // 确实入库了的日期：核对通过且导入完成的下载 + 确认无数据的。
+          // 还没导入完 / 没核对的那条覆盖的日期，除非别的（不同组的）已入库下载也覆盖了，都不算
+          const confirmedList = clicked.filter(importedOk).concat(noData);
+          const confirmedDays = daySet(confirmedList.map(settledSpan));
+          for (const u of clicked.filter((e) => !importedOk(e))) {
+            const cover = daySet(confirmedList
+              .filter((x) => !(x.chunk || x.chunkOf) || groupKey(x) !== groupKey(u)).map(settledSpan));
+            for (const d of daySet([settledSpan(u)])) if (!cover.has(d)) confirmedDays.delete(d);
+          }
+          for (const d of pendingDays) confirmedDays.delete(d);
+
           out.push({
             pageType,
             kind,
@@ -320,7 +361,12 @@
             verifyBad: allClicked.filter((e) => e.verify && VERIFY_BAD.includes(e.verify.status)).length,
             // 只算能核对的（有点击时间，才能和浏览器下载对上；旧版本记的没有）
             unverified: allClicked.filter((e) => e.clickedAtMs && (!e.verify || e.verify.status === "downloading")).length,
+            // 核对通过、实时GTO 还在导入的 / 导入失败的
+            importing: allClicked.filter((e) => e.verify && VERIFY_OK.includes(e.verify.status) &&
+              IMPORT_WAITING.includes(importState(e))).length,
+            importBad: allClicked.filter((e) => IMPORT_BAD.includes(importState(e))).length,
             covered: toRanges(coveredDays),
+            confirmed: toRanges(confirmedDays),
             clicked: toRanges(clickedDays),
             noData: toRanges(daySet(noData)),
             pending: toRanges(pendingDays),

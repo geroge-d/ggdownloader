@@ -907,6 +907,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       .catch((e) => sendResponse({ status: 'error', error: String(e && e.message || e), connected: false }));
     return true;
   }
+  // 核对通过的文件导入完没有：同步记录要等导入完成才推进
+  if (message.action === 'rtgtoImports') {
+    self.GG_RTGTO.refreshImports()
+      .then(sendResponse)
+      .catch((e) => sendResponse({ status: 'error', error: String(e && e.message || e) }));
+    return true;
+  }
   if (message.action === 'rtgtoProgress') {
     self.GG_RTGTO.progress()
       .then(sendResponse)

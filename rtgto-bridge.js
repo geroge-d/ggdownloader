@@ -9,6 +9,9 @@
 //                                 导入并备份下到的文件，返回每条的结果和漏下的区间
 //   GET  /gg-bridge/v1/sync-state  -> { states: { tournament: { lastSyncedDate, lastDataSyncAt, batches, days }, … } }
 //   POST /gg-bridge/v1/sync-state  -> { op: advance|rewind|clear, pageType, date, … } -> { state }
+//   POST /gg-bridge/v1/import-status -> { files: [path] } -> { files: { path: { state, hands, sessions, problems } } }
+//                                 （protocol 3 起；核对结果里也带 import）核对只数条数，导入在后台跑，
+//                                 扩展等每个文件都导入完成才推进同步记录
 //
 // 端口固定从 47651 开始试，被占用时实时GTO 会顺延到后面两个。
 
@@ -20,6 +23,8 @@
   const PROTOCOL = 1;
   // 实时GTO 从 protocol 2 起保存同步记录（/sync-state）
   const SYNC_STATE_PROTOCOL = 2;
+  // 实时GTO 从 protocol 3 起报告每个文件导入完没有（/import-status）
+  const IMPORT_PROTOCOL = 3;
   // 实时GTO 导入上万手时一时顾不上回应，1.5 秒太短会被误当成"没打开"（线上同步因此半路放弃核对）
   const HELLO_TIMEOUT_MS = 5000;
   // 核对时实时GTO 要解析、导入、备份文件，文件多时要一会儿
@@ -394,6 +399,8 @@
           matchedBy: r.matchedBy || null, metrics: r.metrics || null, at,
           checks: ((e.verify && e.verify.checks) || 0) + 1,
         };
+        // 文件导入到哪了（旧版实时GTO 不报）。之后由 refreshImports 一直问到导入完
+        if (r.import) n.verify.import = r.import;
         return n;
       }));
 
@@ -431,6 +438,50 @@
       if (again.status === "done") return Object.assign({}, again, { unpinned: result.unpinned + (again.unpinned || 0) });
     }
     return result;
+  };
+
+  /**
+   * 问实时GTO：核对通过、还在等导入的那些文件导入完没有，结果写回下载记录的 verify.import。
+   * 返回 { status: 'nothing' | 'not_connected' | 'outdated' | 'done' | 'error',
+   *        waiting, bad, importing, processed, total }
+   */
+  Bridge.refreshImports = async function () {
+    const Ledger = (typeof window !== "undefined" && window.GG_LEDGER) || self.GG_LEDGER;
+    if (!Ledger) return { status: "error", error: "no ledger" };
+    const list = await Ledger.getAll();
+    const asking = list.filter((e) => e.status === "clicked" && e.download && e.download.file &&
+      Ledger.IMPORT_WAITING.includes(Ledger.importState(e)));
+    const count = (all) => ({
+      waiting: all.filter((e) => e.status === "clicked" && Ledger.IMPORT_WAITING.includes(Ledger.importState(e))).length,
+      bad: all.filter((e) => e.status === "clicked" && Ledger.IMPORT_BAD.includes(Ledger.importState(e))).length,
+    });
+    if (!asking.length) return Object.assign({ status: "nothing" }, count(list));
+    const h = await Bridge.hello();
+    if (!h.ok) return Object.assign({ status: "not_connected" }, count(list));
+    if (!(h.info.protocol >= IMPORT_PROTOCOL)) return Object.assign({ status: "outdated" }, count(list));
+    try {
+      const files = [...new Set(asking.map((e) => e.download.file))];
+      const res = await request(port, "/import-status", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ files }),
+      }, SYNC_STATE_TIMEOUT_MS);
+      const states = (res && res.files) || {};
+      const ids = new Set(asking.map((e) => e.id));
+      let after = list;
+      await Ledger.update((all) => {
+        after = all.map((e) => {
+          const st = ids.has(e.id) && e.download && states[e.download.file];
+          if (!st) return e;
+          return Object.assign({}, e, { verify: Object.assign({}, e.verify, { import: st }) });
+        });
+        return after;
+      });
+      return Object.assign({ status: "done", importing: !!res.importing, processed: res.processed || 0, total: res.total || 0 },
+        count(after));
+    } catch (e) {
+      return Object.assign({ status: "error", error: String((e && e.message) || e) }, count(list));
+    }
   };
 
   /**
