@@ -1,4 +1,4 @@
-// 回归检查：35 行全选被 GG 限制、按钮仍是 0 时，应及时关弹窗并分趟下载。
+// 回归检查：规则说明只关闭，真实超限才分趟；0 条且有错误时不能漏下载。
 // node tools/gg-mock/reproduce-limit-error.js
 //
 // 运行真实 content-script.js 的下载循环、全选、弹窗处理和分趟下载，
@@ -22,6 +22,74 @@ function realFunction(name) {
   return match[0];
 }
 
+function checkLimitDetection() {
+  let leaves = [];
+  const scope = { querySelectorAll: () => leaves };
+  const ctx = {
+    console,
+    document: {
+      querySelectorAll: (selector) => selector === ".cdk-overlay-container" ? [scope] : [],
+      querySelector: () => null,
+    },
+    getComputedStyle: () => ({ display: "block", visibility: "visible" }),
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  for (const name of ["pokercraft-rules.js", "pokercraft-dom.js"]) {
+    vm.runInContext(fs.readFileSync(path.join(ROOT, name), "utf8"), ctx, { filename: name });
+  }
+  // 即使未来远端规则仍带旧版的宽泛关键词，DOM 层也不能把说明文字当成错误。
+  ctx.GG_RULES.DEFAULT_RULES.selectors.limitErrorLabels.push("最多可下载", "you can download at most", "download limit");
+  for (const text of [
+    "下载限制", "游戏摘要最多可下载最近 12 个月内的 500 个摘要。",
+    "Download Limitations", "You can download at most 500 summaries within the last 12 months.",
+  ]) {
+    leaves = [{
+      textContent: text, children: [], isConnected: true,
+      getBoundingClientRect: () => ({ width: 200, height: 30 }),
+    }];
+    assert.equal(ctx.GGDom.findLimitError(), null, `规则说明不能当成超限错误：${text}`);
+  }
+  leaves[0].textContent = "选中数量超过允许的最大数量 10";
+  assert.equal(ctx.GGDom.findLimitError().max, 10, "真正的超限错误仍需识别");
+  console.log("[识别通过] 真实 DOM 适配层区分规则说明和明确超限错误。");
+}
+
+async function checkLearnedCaps() {
+  const storage = { ggLearnedCap: { tournament: 14 } };
+  const ctx = {
+    currentPageType: () => "tournament", log() {},
+    chrome: { storage: { local: {
+      get(keys, callback) { callback(storage); },
+      set(value, callback) { Object.assign(storage, value); if (callback) callback(); },
+    } } },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(source.match(/^const LEARNED_CAP_KEY = .+;$/m)[0], ctx);
+  for (const name of ["loadLearnedCap", "saveLearnedCap"]) vm.runInContext(realFunction(name), ctx);
+  assert.equal(await ctx.loadLearnedCap(), null, "不能沿用 1.4.1 从说明框误学的 14 行上限");
+  await ctx.saveLearnedCap(8);
+  assert.equal(await ctx.loadLearnedCap(), 8, "新版仍应保留从真实超限错误学到的上限");
+  assert.equal(storage.ggLearnedCap.tournament, 14);
+  console.log("[缓存通过] 忽略旧版误学的 14 行上限，新版真实上限可正常保存。");
+}
+
+async function checkDownloadSettled() {
+  for (const blocked of [false, true]) {
+    let dialog = true;
+    const ctx = {
+      stopFlag: false, waitIfPaused: async () => {},
+      D: { findLimitDialog: () => dialog ? { text: "Download Limitations" } : null },
+      dismissLimitDialog: async () => { if (!blocked) dialog = false; return true; },
+    };
+    vm.createContext(ctx);
+    vm.runInContext(realFunction("waitForDownloadSettled"), ctx);
+    assert.equal(await ctx.waitForDownloadSettled("游戏概要"), !blocked,
+      "下载后规则说明关不掉时，不能标记收尾完成");
+  }
+  console.log("[收尾通过] 下载后说明框关闭才算收尾，关闭失败保留未完成。");
+}
+
 async function simulate(mode, promptRecovery = false, rowCount = 35) {
   const logs = [];
   const ledger = [];
@@ -39,7 +107,8 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
   const selected = new Set();
   const rows = Array.from({ length: rowCount }, (_, index) => ({ index }));
   const limitRows = mode === "single-row-limit" ? 0 : mode === "one-row-ok" ? 1 : 10;
-  const limited = !["normal", "zero"].includes(mode);
+  const informational = ["info", "info-before-count", "info-chunk", "info-blocked"].includes(mode);
+  const limited = !informational && !["normal", "zero"].includes(mode);
   const hasDialog = () => {
     if (now >= pendingDialogAt) { dialog = true; pendingDialogAt = Infinity; }
     return dialog;
@@ -47,6 +116,10 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
   const updateSelection = () => {
     checked = selected.size === rows.length;
     count = mode === "zero" ? 0 : selected.size;
+    if (informational && selected.size) {
+      dialog = true;
+      if (mode === "info-before-count") count = 0;
+    }
     if (limited && selected.size > limitRows) {
       if (mode !== "positive-limit") count = 0;
       if (mode === "delayed-limit") pendingDialogAt = now + 900;
@@ -83,9 +156,15 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
     findLimitDialog: () => hasDialog() ? { text: "下载限制：游戏摘要最多可下载最近 12 个月内的 500 个摘要。" } : null,
     findLimitError() {
       limitChecks++;
-      return hasDialog() && mode !== "dialog-only" ? { text: "下载限制", max: mode === "positive-limit" ? 10 : 500 } : null;
+      return hasDialog() && limited ? { text: "选中数量超过允许的最大数量", max: mode === "positive-limit" ? 10 : null } : null;
     },
-    closeLimitDialog() { if (mode !== "blocked-dialog") dialog = false; return "escape"; },
+    closeLimitDialog() {
+      if (!["blocked-dialog", "info-blocked"].includes(mode)) {
+        dialog = false;
+        if (mode === "info-before-count") count = selected.size;
+      }
+      return "escape";
+    },
     findRowCheckboxes: () => rows,
     clearSelection() {
       if (hasDialog()) return;
@@ -93,7 +172,7 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
       updateSelection();
     },
     toggleRow(row) {
-      if (hasDialog()) return;
+      if (hasDialog() && !informational) return;
       if (selected.has(row)) selected.delete(row);
       else selected.add(row);
       updateSelection();
@@ -153,7 +232,7 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
     describeEl: () => "input.mdc-checkbox__native-control",
     currentPageType: () => "tournament",
     currentPageConfig: () => ({ hasSummary: true }),
-    loadLearnedCap: async () => null,
+    loadLearnedCap: async () => mode === "info-chunk" ? 10 : null,
     saveLearnedCap: async (value) => { learnedCaps.push(value); },
     learnHandsPerRow: async () => null,
     loadLoadSpeed: async () => null,
@@ -215,6 +294,18 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
 }
 
 async function main() {
+  checkLimitDetection();
+  await checkLearnedCaps();
+  await checkDownloadSettled();
+  for (const mode of ["info", "info-before-count", "info-chunk"]) {
+    const info = await simulate(mode);
+    assert.equal(info.result.ok, true, `${mode}: 关闭规则说明后应继续下载`);
+    assert.deepEqual(info.learnedCaps, [], "不能因规则说明学习上限");
+    assert.equal(info.ledger.reduce((sum, e) => sum + e.count, 0), 70);
+    assert.equal(info.logs.some((e) => /GG 提示超限|只勾 1 行仍然超限|全选受到限制/.test(e.message)), false);
+    if (mode !== "info-chunk") assert.equal(info.prompts, 2, "规则说明不应触发拆小");
+    console.log(`[说明框通过] ${mode}: 关闭后继续，不因说明框额外缩小或学习上限。`);
+  }
   const normal = await simulate("normal");
   assert.equal(normal.result.ok, true, "正常场景应完成");
   assert.equal(normal.prompts, 2, "正常场景每批应提示概要下载");
@@ -223,7 +314,7 @@ async function main() {
   console.log("[对照通过] 35 行可正常全选：两批均完成，并进入下载提示。");
 
   let recovered;
-  for (const mode of ["limit", "delayed-limit", "dialog-only", "positive-limit"]) {
+  for (const mode of ["limit", "delayed-limit", "positive-limit"]) {
     const replay = await simulate(mode);
     assert.equal(replay.result.ok, true, `${mode}: 0 条且有弹窗时应恢复分趟下载`);
     assert.ok(replay.prompts > 2, "受限后应拆小下载，而不是跳过批次");
@@ -267,7 +358,7 @@ async function main() {
   assert.equal(zero.logs.filter((e) => /全选后条数仍为 0/.test(e.message)).length, 8);
   assert.ok(zero.ledger.every((e) => e.status === "failed"));
   console.log("\n[边界通过] 不弹窗但始终 0 条：仍按普通勾选失败处理，不误报完成。");
-  for (const mode of ["single-row-limit", "blocked-dialog"]) {
+  for (const mode of ["single-row-limit", "blocked-dialog", "info-blocked"]) {
     const failed = await simulate(mode);
     assert.equal(failed.result.ok, false, `${mode}: 无法恢复时不能算成功`);
     assert.equal(failed.prompts, 0);

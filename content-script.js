@@ -1604,17 +1604,31 @@ async function selectAllAndVerify(rowCount, maxAttempts = 4) {
       boxNow.click();
     }
 
-    // GG 拒绝全选时可能只弹限制框，按钮一直是 0；不能等四次失败后才处理。
+    // 规则说明会遮住页面，但不是超限错误：及时关闭，再等按钮数量更新。
     await D.waitFor(() => {
       summaryCount = D.downloadCount(D.findSummaryButton());
       historyCount = D.downloadCount(D.findHistoryButton());
-      limitError = D.findLimitError() || D.findLimitDialog();
-      return stopFlag || limitError || summaryCount > 0 || historyCount > 0;
+      limitError = D.findLimitError();
+      return stopFlag || limitError || D.findLimitDialog() || summaryCount > 0 || historyCount > 0;
     }, 6000, 300);
 
+    if (D.findLimitDialog() && !stopFlag) {
+      await dismissLimitDialog("全选后");
+      if (D.findLimitDialog()) {
+        return { ok: false, summaryCount, historyCount, attempts, dialogBlocked: true };
+      }
+      if (!limitError) {
+        await D.waitFor(() => {
+          summaryCount = D.downloadCount(D.findSummaryButton());
+          historyCount = D.downloadCount(D.findHistoryButton());
+          limitError = D.findLimitError();
+          return stopFlag || limitError || summaryCount > 0 || historyCount > 0;
+        }, 6000, 300);
+      }
+    }
     summaryCount = D.downloadCount(D.findSummaryButton());
     historyCount = D.downloadCount(D.findHistoryButton());
-    limitError = D.findLimitError() || D.findLimitDialog() || limitError;
+    limitError = D.findLimitError() || limitError;
     if (limitError) {
       logWarning(`全选时出现下载限制（列表 ${rowCount} 行，概要 ${summaryCount} / 手牌 ${historyCount}）`, "selectAll");
       return { ok: false, summaryCount, historyCount, attempts, limitError };
@@ -1744,6 +1758,10 @@ async function promptDownload(kind, expectedCount, startStr, endStr, rec, opts =
   while (!stopFlag) {
     await waitIfPaused();
 
+    if (D.findLimitDialog()) {
+      await dismissLimitDialog(`等待下载${label}前`);
+      if (D.findLimitDialog()) return false;
+    }
     const btn = finder();
     if (D.isDownloadReady(btn)) {
       const count = D.downloadCount(btn);
@@ -1771,7 +1789,7 @@ async function promptDownload(kind, expectedCount, startStr, endStr, rec, opts =
             clickedAt: GG_LEDGER ? GG_LEDGER.localIso(clickedAtMs) : null,
           });
         }
-        if (!dialogHandled) return false;   // 只有用户停止才会 false
+        if (!dialogHandled) return false;   // 用户停止或说明框关闭失败，本批未完成
         // 不等下载开始：记下来在后台对上号，接着做下一步
         trackDownloadStart(clickedAtMs, idsBefore, label);
         if (stopFlag) return false;
@@ -1811,6 +1829,7 @@ async function promptDownload(kind, expectedCount, startStr, endStr, rec, opts =
       'promptDownload'
     );
     const sel = await selectAllAndVerify(rows, 2);
+    if (sel.dialogBlocked) return false;
     if (sel.limitError) {
       await dismissLimitDialog("重新全选后", true);
       logWarning(`${label}重新全选时受到 GG 下载限制，本批未完成，稍后分趟补下载`, 'promptDownload');
@@ -2202,12 +2221,17 @@ async function downloadInChunks(chunkSize, startStr, endStr, inHistoryWindow, re
       stable = sig === last && (s > 0 || h > 0) ? stable + 1 : 0;
       last = sig;
     }
-    // 勾多了 GG 会弹"下载限制"遮罩，先关掉再说
-    const limit = D.findLimitError() || D.findLimitDialog();
-    if (limit) {
+    // 规则说明只需关闭；是否缩小这一趟，仅看明确的超限错误。
+    const limit = D.findLimitError();
+    if (limit || D.findLimitDialog()) {
       logWarning(`勾第 ${from + 1}-${to} 行后出现"下载限制"：概要 ${s} / 手牌 ${h}，表头 ${D.selectAllState()}`, "limit");
       await dismissLimitDialog("分趟勾选后", true);
       if (D.findLimitDialog()) return { ok: false };
+      if (!limit) {
+        await D.waitFor(() => stopFlag || D.downloadCount(D.findSummaryButton()) > 0 || D.downloadCount(D.findHistoryButton()) > 0, 6000, 300);
+        s = D.downloadCount(D.findSummaryButton());
+        h = D.downloadCount(D.findHistoryButton());
+      }
     }
     // 概要按钮上是选中的场次数（不含还没打完的）：比这一趟勾的行还多，说明选中里混了别的行，
     // 下了就是重复下载，不能点
@@ -2349,7 +2373,8 @@ async function downloadInChunks(chunkSize, startStr, endStr, inHistoryWindow, re
 
 // 学到的"一次最多能选多少场"存在本地，跨轮次复用。
 // 按页面类型分开存：锦标赛和现金局的限制未必一样。
-const LEARNED_CAP_KEY = 'ggLearnedCap';
+// v1.4.1 曾因规则说明误学到 28/14 行；旧缓存无来源标记，重新从真实错误学习。
+const LEARNED_CAP_KEY = 'ggLearnedCapV2';
 
 function loadLearnedCap() {
   const type = currentPageType();
@@ -2377,13 +2402,8 @@ function saveLearnedCap(value) {
 }
 
 /**
- * 关掉官方"下载限制"弹窗。
- *
- * 这个弹窗在选中数超过上限时会弹出来，带一层遮罩罩住整页 ——
- * 用户点不到下载按钮（正是"超过 500 条后没法点下载"的原因），
- * 插件也点不到日期下拉、显示按钮，整轮同步就卡死在那里。
- *
- * 所以每批开工前、以及每次检测到超限之后，都要先把它清掉。
+ * 关闭官方下载规则说明框的遮罩；仅负责清障，不据此判断选择超限。
+ * 返回值表示曾找到说明框，调用方需再次检查它是否已关闭。
  */
 async function dismissLimitDialog(when, expected = false) {
   // 超限文字往往比弹窗容器先被查到（弹窗还在入场），已经知道超限了就等它冒出来再关，
@@ -2420,7 +2440,7 @@ async function dismissLimitDialog(when, expected = false) {
  * 除非用户按"停止"，否则一直等。等太久会把屏幕上到底挡着什么打进日志 ——
  * 光说"还在等"没用，得说清楚等的是哪个东西，这样卡住时能直接反馈。
  *
- * 返回 false 只代表被手动停止。
+ * 返回 false 表示被手动停止，或规则说明框始终关不掉。
  */
 async function waitForDownloadSettled(label) {
   const SETTLE_QUIET_MS = 1500;   // 弹窗和转圈都消失并持续这么久才算收尾
@@ -2436,10 +2456,10 @@ async function waitForDownloadSettled(label) {
   while (!stopFlag) {
     await waitIfPaused();
 
-    // "下载限制"是错误提示，不该让用户去点，直接关掉
+    // 下载规则说明不需要用户再次确认，直接关闭。
     if (D.findLimitDialog()) {
       await dismissLimitDialog(`下载${label}之后`);
-      return true;
+      return !stopFlag && !D.findLimitDialog();
     }
 
     const dlg = D.findOpenDialog();
@@ -3473,7 +3493,12 @@ async function loopDownload(opts = {}) {
       // 每次重试都重新查元素，不复用可能已经失效的引用。
       const selected = await selectAllAndVerify(rowCount);
       if (stopFlag) { stopNow(); return; }
-      const limitErr = selected.limitError || D.findLimitError() || D.findLimitDialog();
+      if (selected.dialogBlocked) {
+        logStepFailure('下载规则说明框未能关闭，本批未下载（不推进同步记录）');
+        if (await bailOnFailure()) { record('中止', '下载规则说明框未能关闭'); dumpJournal(); return; }
+        advance('未下载', '下载规则说明框未能关闭'); continue;
+      }
+      const limitErr = selected.limitError || D.findLimitError();
 
       if (!selected.ok && !limitErr) {
         // 表格明明有行却一条都选不上，说明这一批没真正下载。

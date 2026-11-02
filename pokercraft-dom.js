@@ -336,7 +336,9 @@
    * 现在改成：真超了就从页面提示里读真实数字，读到多少就按多少办。
    */
   function findLimitError() {
-    const labels = R("limitErrorLabels");
+    // 旧版缓存/远端规则曾把规则说明的标题和正文也当成错误；忽略这些通用文案。
+    const infoLabels = ["最多可下载", "最多可下載", "you can download at most", "download limit", "download limitations"].map(norm);
+    const labels = R("limitErrorLabels").filter((label) => !infoLabels.includes(norm(label)));
     if (!labels.length) return null;
 
     const scopes = qsaAny(R("limitErrorScope"));
@@ -385,8 +387,8 @@
   }
 
   /**
-   * 官方"下载限制"弹窗。超限时会弹出来，带遮罩挡住整页 ——
-   * 不关掉的话用户点不到下载按钮，插件也点不到任何元素。
+   * 官方下载规则说明框（Download Limitations）。它会遮住下载按钮，需关闭，
+   * 但出现这个框不代表当前选择超限；真正的错误由 findLimitError 判断。
    */
   function findLimitDialog() {
     const labels = R("limitDialogLabels");

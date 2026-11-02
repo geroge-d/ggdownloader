@@ -1,6 +1,6 @@
 {
-  "version": 7,
-  "updatedAt": "2026-10-26",
+  "version": 8,
+  "updatedAt": "2026-11-02",
   "note": "Angular Material MDC (v15+/v19)",
   "pageTypes": {
     "tournament": "my\\.pokercraft\\.com/tournament",
@@ -176,11 +176,7 @@
       "exceeds the maximum",
       "exceed the maximum",
       "maximum number",
-      "too many",
-      "最多可下载",
-      "最多可下載",
-      "you can download at most",
-      "download limit"
+      "too many"
     ],
     "limitDialogLabels": [
       "下载限制",

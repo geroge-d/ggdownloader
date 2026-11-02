@@ -20,8 +20,8 @@
   "use strict";
 
   const DEFAULT_RULES = {
-    version: 7,
-    updatedAt: "2026-10-26",
+    version: 8,
+    updatedAt: "2026-11-02",
     note: "Angular Material MDC (v15+/v19)",
 
     // 页面类型识别：正则字符串（不带斜杠），对 location.href 匹配
@@ -148,13 +148,8 @@
         "exceed the maximum",
         "maximum number",
         "too many",
-        // 官方"下载限制"弹窗（超限时会弹出来，带遮罩挡住整页）
-        "最多可下载",
-        "最多可下載",
-        "you can download at most",
-        "download limit",
       ],
-      // "下载限制"弹窗本身：带遮罩，不关掉的话用户和插件都点不到任何东西
+      // 下载规则说明框：只关闭遮罩，不代表选中的数量已超限。
       limitDialogLabels: ["下载限制", "下載限制", "download limit"],
       limitDialogClose: [
         "mat-dialog-container button[mat-dialog-close]",
