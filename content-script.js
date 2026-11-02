@@ -1566,6 +1566,7 @@ async function tryClickDownloadButton(button, context) {
 async function selectAllAndVerify(rowCount, maxAttempts = 4) {
   let summaryCount = 0;
   let historyCount = 0;
+  let limitError = null;
   let attempts = 0;
 
   for (attempts = 1; attempts <= maxAttempts; attempts++) {
@@ -1603,15 +1604,21 @@ async function selectAllAndVerify(rowCount, maxAttempts = 4) {
       boxNow.click();
     }
 
-    // 等按钮上的数字更新
+    // GG 拒绝全选时可能只弹限制框，按钮一直是 0；不能等四次失败后才处理。
     await D.waitFor(() => {
       summaryCount = D.downloadCount(D.findSummaryButton());
       historyCount = D.downloadCount(D.findHistoryButton());
-      return summaryCount > 0 || historyCount > 0;
+      limitError = D.findLimitError() || D.findLimitDialog();
+      return stopFlag || limitError || summaryCount > 0 || historyCount > 0;
     }, 6000, 300);
 
     summaryCount = D.downloadCount(D.findSummaryButton());
     historyCount = D.downloadCount(D.findHistoryButton());
+    limitError = D.findLimitError() || D.findLimitDialog() || limitError;
+    if (limitError) {
+      logWarning(`全选时出现下载限制（列表 ${rowCount} 行，概要 ${summaryCount} / 手牌 ${historyCount}）`, "selectAll");
+      return { ok: false, summaryCount, historyCount, attempts, limitError };
+    }
 
     if (summaryCount > 0 || historyCount > 0) {
       log(`全选成功（第 ${attempts} 次）：概要 ${summaryCount}，手牌 ${historyCount}`, "selectAll");
@@ -1804,6 +1811,11 @@ async function promptDownload(kind, expectedCount, startStr, endStr, rec, opts =
       'promptDownload'
     );
     const sel = await selectAllAndVerify(rows, 2);
+    if (sel.limitError) {
+      await dismissLimitDialog("重新全选后", true);
+      logWarning(`${label}重新全选时受到 GG 下载限制，本批未完成，稍后分趟补下载`, 'promptDownload');
+      return false;
+    }
     if (!sel.ok) {
       updateStatus(
         'warning',
@@ -2191,10 +2203,11 @@ async function downloadInChunks(chunkSize, startStr, endStr, inHistoryWindow, re
       last = sig;
     }
     // 勾多了 GG 会弹"下载限制"遮罩，先关掉再说
-    const limit = D.findLimitError();
-    if (limit || D.findLimitDialog()) {
+    const limit = D.findLimitError() || D.findLimitDialog();
+    if (limit) {
       logWarning(`勾第 ${from + 1}-${to} 行后出现"下载限制"：概要 ${s} / 手牌 ${h}，表头 ${D.selectAllState()}`, "limit");
       await dismissLimitDialog("分趟勾选后", true);
+      if (D.findLimitDialog()) return { ok: false };
     }
     // 概要按钮上是选中的场次数（不含还没打完的）：比这一趟勾的行还多，说明选中里混了别的行，
     // 下了就是重复下载，不能点
@@ -2211,6 +2224,7 @@ async function downloadInChunks(chunkSize, startStr, endStr, inHistoryWindow, re
   let round = 0;
   const pass = async (wantS, wantH, label) => {
     let from = 0;
+    let rowCap = maxRows;   // 本遍被 GG 拦过就沿用缩小后的大小，不让之后每一趟重新撞限
     let size = wantH ? Math.min(maxRows, chunkSize) : balanced(total, maxRows);
     let handsBound = false;   // 这一遍是否要受手数限制（手牌遍一定要；概要遍被 GG 拦过才要）
     let perRow = 0;           // 量到的每行手数
@@ -2222,7 +2236,8 @@ async function downloadInChunks(chunkSize, startStr, endStr, inHistoryWindow, re
       let sel = await pick(from, to);
       if (!sel.ok) return false;
 
-      for (let t = 0; t < 3; t++) {
+      for (let t = 0; ; t++) {
+        if (stopFlag) return false;
         const rows = to - from;
         const handsLike = sel.hCount > rows;   // 按钮数比行数还大，才当它是手数
         if (handsLike) perRow = sel.hCount / rows;
@@ -2238,12 +2253,15 @@ async function downloadInChunks(chunkSize, startStr, endStr, inHistoryWindow, re
         let next = rows;
         if (sel.limit) {
           next = handsLike ? Math.floor(rows * handLimit * L.AUTO.HANDS_FILL / sel.hCount) : Math.floor(rows / 2);
+          // 弹窗不一定是手数超限；估算没有缩小时也要减半，保证最多缩到单行就能结束。
+          if (next >= rows) next = Math.floor(rows / 2);
+          rowCap = Math.min(rowCap, Math.max(1, next));
         } else if (bound && handsLike && sel.hCount > handLimit * L.AUTO.HANDS_OVER) {
           next = Math.floor(rows * handLimit * L.AUTO.HANDS_FILL / sel.hCount);
-        } else if (wantH && handsLike && sel.hCount < handLimit * 0.8 && to < total && rows < maxRows) {
-          next = Math.min(maxRows, total - from, Math.floor(rows * handLimit * L.AUTO.HANDS_FILL / sel.hCount));
+        } else if (t < 3 && wantH && handsLike && sel.hCount < handLimit * 0.8 && to < total && rows < rowCap) {
+          next = Math.min(rowCap, total - from, Math.floor(rows * handLimit * L.AUTO.HANDS_FILL / sel.hCount));
         }
-        next = Math.max(1, Math.min(maxRows, next));
+        next = Math.max(1, Math.min(rowCap, next));
         if (next === rows) break;
         log(`第 ${round} 趟：${rows} 行是 ${sel.hCount} 手${sel.limit ? '（GG 提示超限）' : ''}，改勾 ${next} 行`, "chunk");
         to = from + next;
@@ -2289,7 +2307,7 @@ async function downloadInChunks(chunkSize, startStr, endStr, inHistoryWindow, re
       const rem = total - from;
       if (rem > 0) {
         const byHands = (wantH || handsBound) && perRow ? Math.floor(handLimit * L.AUTO.HANDS_FILL / perRow) : maxRows;
-        size = balanced(rem, Math.min(maxRows, byHands));
+        size = balanced(rem, Math.min(rowCap, byHands));
       }
     }
     return true;
@@ -3412,9 +3430,9 @@ async function loopDownload(opts = {}) {
         }
       };
       // 本批超过单次下载上限：按行分几趟下完。返回 true 表示整个同步要结束（停止或连续失败）
-      const chunkBatch = async (capHint) => {
+      const chunkBatch = async (capHint, maxRows = roundRows()) => {
         const ok = await downloadInChunks(capHint, startStr, endStr, inHistoryWindow, batchRec(),
-          { wantSummary, wantHistory, maxRows: roundRows() });
+          { wantSummary, wantHistory, maxRows });
         if (!ok) {
           if (stopFlag) { stopNow(); return true; }
           contiguous = false;
@@ -3454,8 +3472,10 @@ async function loopDownload(opts = {}) {
       // 判断依据是下载按钮上的条数 —— 那才是"选中了多少场"的唯一真相。
       // 每次重试都重新查元素，不复用可能已经失效的引用。
       const selected = await selectAllAndVerify(rowCount);
+      if (stopFlag) { stopNow(); return; }
+      const limitErr = selected.limitError || D.findLimitError() || D.findLimitDialog();
 
-      if (!selected.ok) {
+      if (!selected.ok && !limitErr) {
         // 表格明明有行却一条都选不上，说明这一批没真正下载。
         // 绝不能 commit —— 否则水位线越过这几天，下次同步再也不会回来补。
         logStepFailure(
@@ -3479,10 +3499,23 @@ async function loopDownload(opts = {}) {
       //
       // 这是最权威的信号 —— 比我们内置的估计值可靠得多。
       // 一旦看到，就把提示里的真实数字学下来，整轮后续都按它办。
-      const limitErr = D.findLimitError();
       if (limitErr) {
         logWarning(`页面提示：${limitErr.text}`, "limit");
         await dismissLimitDialog("超限提示后", true);
+        if (stopFlag) { stopNow(); return; }
+        if (D.findLimitDialog()) {
+          logStepFailure('下载限制弹窗未能关闭，本批未下载（不推进同步记录）');
+          if (await bailOnFailure()) { record('中止', '下载限制弹窗未能关闭'); dumpJournal(); return; }
+          advance('未下载', '下载限制弹窗未能关闭'); continue;
+        }
+        if (summaryCount === 0 && historyCount === 0) {
+          // 0 条时无法从通用弹窗判断是日期、场数还是手数限制。
+          // 不把“500 场 / 2 万手”存成真实行上限；先减半按行试，仍受限由分趟逻辑继续缩小。
+          const recoveryRows = Math.max(1, Math.min(cap, Math.floor(rowCount / 2)));
+          logWarning(`${startStr} ~ ${endStr} 全选受到限制且条数为 0，关闭弹窗后改为分趟下载（每趟最多 ${recoveryRows} 行）`, "limit");
+          if (await chunkBatch(recoveryRows, recoveryRows)) return;
+          continue;
+        }
         if (limitErr.max && (!learnedCap || limitErr.max < learnedCap)) {
           await rememberCap(limitErr.max);
           logWarning(
