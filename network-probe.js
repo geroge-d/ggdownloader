@@ -35,6 +35,28 @@
   // 不能当成"没数据"。只看状态码，不读内容。
   let totalFailed = 0;
 
+  // —— 下载诊断（2026-12 改版后点下载菜单没反应，要看 GG 到底做了什么）——
+  // 只记最近 40 件事：请求的方法 + 路径（去掉 ?query，避免把 token 之类写进日志）+ 状态码 + 用时，
+  // 以及 window.open、<a>.click() 这类触发下载的调用。只给插件自己的日志用，不外发。
+  const recent = [];
+  function shortUrl(u) {
+    try {
+      const url = new URL(String(u), location.href);
+      if (url.protocol === "blob:" || url.protocol === "data:") return url.protocol;
+      return (url.origin === location.origin ? "" : url.host) + url.pathname;
+    } catch (e) {
+      return String(u).split("?")[0].slice(0, 120);
+    }
+  }
+  function note(entry) {
+    try {
+      entry.t = Date.now();
+      recent.push(entry);
+      if (recent.length > 40) recent.shift();
+      root.dataset.ggNetRecent = JSON.stringify(recent);
+    } catch (e) { /* 诊断失败不影响页面 */ }
+  }
+
   function publish() {
     try {
       root.dataset.ggInflight = String(inflight);
@@ -64,6 +86,13 @@
   if (typeof origFetch === "function") {
     window.fetch = function (...args) {
       let counted = false;
+      const t0 = Date.now();
+      let entry = null;
+      try {
+        const a0 = args[0];
+        const method = (args[1] && args[1].method) || (a0 && a0.method) || "GET";
+        entry = { k: "fetch", m: String(method).toUpperCase(), u: shortUrl(a0 && a0.url ? a0.url : a0) };
+      } catch (e) { /* 读不到就不记 */ }
       try {
         start();
         counted = true;
@@ -82,10 +111,12 @@
         (res) => {
           let failed = false;
           try { failed = !!res && res.ok === false; } catch (e) { /* 读不到状态就当成功 */ }
+          if (entry) { entry.s = res ? res.status : 0; entry.ms = Date.now() - t0; note(entry); }
           done(failed);
           return res;
         },
         (err) => {
+          if (entry) { entry.s = "err"; entry.ms = Date.now() - t0; note(entry); }
           done(true);
           throw err;
         }
@@ -95,10 +126,18 @@
 
   // —— XMLHttpRequest ——
   const XHR = window.XMLHttpRequest;
+  if (XHR && XHR.prototype && typeof XHR.prototype.open === "function") {
+    const origOpen = XHR.prototype.open;
+    XHR.prototype.open = function (method, url, ...rest) {
+      try { this.__ggDiag = { k: "xhr", m: String(method || "GET").toUpperCase(), u: shortUrl(url) }; } catch (e) { /* 同上 */ }
+      return origOpen.call(this, method, url, ...rest);
+    };
+  }
   if (XHR && XHR.prototype && typeof XHR.prototype.send === "function") {
     const origSend = XHR.prototype.send;
     XHR.prototype.send = function (...args) {
       let counted = false;
+      const t0 = Date.now();
       try {
         start();
         counted = true;
@@ -108,6 +147,10 @@
           counted = false;
           let failed = false;
           try { failed = xhr.status === 0 || xhr.status >= 400; } catch (e) { /* 同上 */ }
+          try {
+            const d = xhr.__ggDiag;
+            if (d) { d.s = xhr.status; d.ms = Date.now() - t0; note(d); }
+          } catch (e) { /* 同上 */ }
           done(failed);
         };
         this.addEventListener("loadend", finish);
@@ -129,6 +172,42 @@
       }
     };
   }
+
+  // —— 弹窗和 <a> 下载 ——
+  try {
+    const origOpenWin = window.open;
+    if (typeof origOpenWin === "function") {
+      window.open = function (url, ...rest) {
+        let w = null;
+        try {
+          w = origOpenWin.call(this, url, ...rest);
+        } finally {
+          const path = shortUrl(url);
+          note({ k: "window.open", u: path, s: w ? "ok" : "blocked" });
+          const match = w && /^\/embedded\/download\/(summary|hand)\/([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\/?$/i.exec(path);
+          if (match) {
+            try {
+              root.dataset.ggDownloadOpen = JSON.stringify({ kind: match[1].toLowerCase(), ticket: match[2].toLowerCase(), at: Date.now() });
+            } catch (e) { /* 诊断失败不影响页面 */ }
+          }
+        }
+        return w;
+      };
+      root.dataset.ggDownloadOpen = "";
+    }
+  } catch (e) { /* 同上 */ }
+  try {
+    const A = window.HTMLAnchorElement && window.HTMLAnchorElement.prototype;
+    if (A && typeof A.click === "function") {
+      const origClick = A.click;
+      A.click = function (...args) {
+        try {
+          note({ k: "a.click", u: shortUrl(this.href), s: this.hasAttribute("download") ? "download" : (this.target || "self") });
+        } catch (e) { /* 同上 */ }
+        return origClick.apply(this, args);
+      };
+    }
+  } catch (e) { /* 同上 */ }
 
   publish();
 })();

@@ -12,10 +12,6 @@ if (window.__GG_DOWNLOADER_LOADED__) {
 
 let stopFlag = false;
 let pauseFlag = false;
-// 等用户点下载按钮时，每隔多久刷新一次提示（只是提醒，不会超时放弃）。
-// 有数据就必须等到用户点，不能自动跳过 —— 跳过等于这几天永远没下载，
-// 而用户还以为同步过了。想中断请点"停止"。
-const DOWNLOAD_PROMPT_REFRESH_MS = 5000;
 // 判定"这段日期没有对局"之前额外等待数据出现的上限。
 // 这是唯一不下载也推进水位线的路径，误判等于永久漏数据，所以宁可多等几秒。
 const EMPTY_CONFIRM_MS = 8000;
@@ -299,6 +295,27 @@ function describeEl(el) {
   return `<${tag}${id}${clsStr}>${text ? ` "${text}"` : ""}`;
 }
 
+/** 元素为什么不可见：尺寸、display/visibility、标签页是否在后台、当前路径。写进状态栏日志用。 */
+function describeHidden(el) {
+  if (!el) return "元素不存在";
+  const parts = [];
+  if (!el.isConnected) parts.push("已脱离页面");
+  const r = el.getBoundingClientRect();
+  parts.push(`尺寸 ${Math.round(r.width)}x${Math.round(r.height)}`);
+  // 往上找第一个 display:none / visibility:hidden 的祖先
+  for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+    const st = window.getComputedStyle(n);
+    if (st.display === "none" || st.visibility === "hidden") {
+      parts.push(`被 ${describeEl(n).slice(0, 60)} 隐藏（${st.display === "none" ? "display:none" : "visibility:hidden"}）`);
+      break;
+    }
+  }
+  parts.push(`页面${document.visibilityState === "visible" ? "在前台" : "在后台"}`);
+  parts.push(`路径 ${location.pathname}`);
+  parts.push(`mat-select 共 ${document.querySelectorAll("mat-select").length} 个`);
+  return parts.join("，");
+}
+
 // 某一步找不到元素时，把整页自检结果一并打出来，省得来回问
 function logStepFailure(step, extra) {
   logError(`步骤失败: ${step}`, "loopDownload");
@@ -462,6 +479,10 @@ chrome.runtime.onMessage.addListener(function (message, sender, sendResponse) {
     return;
   }
   if (message.action === "start") {
+    if (currentStatus.isRunning) {
+      sendResponse && sendResponse({ error: '正在同步中，请先停止' });
+      return;
+    }
     stopFlag = false;
     pauseFlag = false;
     currentStatus.isRunning = true;
@@ -1568,6 +1589,24 @@ async function selectAllAndVerify(rowCount, maxAttempts = 4) {
   let historyCount = 0;
   let limitError = null;
   let attempts = 0;
+  let confirmed = false;
+
+  const readSelection = () => {
+    const summary = D.findSummaryButton();
+    const history = D.findHistoryButton();
+    summaryCount = D.downloadCount(summary);
+    historyCount = D.downloadCount(history);
+    const menu = D.isMenuItem(summary) || D.isMenuItem(history);
+    const footerSessions = menu ? D.selectionInfo()?.sessions : null;
+    // 新版全选先改模型，再刷新页脚。上一轮已有一行选中时，旧数字也大于 0。
+    confirmed = (summaryCount > 0 || historyCount > 0) && (!menu || footerSessions >= rowCount);
+  };
+
+  const selectionSettled = () => {
+    readSelection();
+    limitError = D.findLimitError() || limitError;
+    return stopFlag || limitError || D.findLimitDialog() || confirmed;
+  };
 
   for (attempts = 1; attempts <= maxAttempts; attempts++) {
     if (stopFlag) break;
@@ -1605,12 +1644,7 @@ async function selectAllAndVerify(rowCount, maxAttempts = 4) {
     }
 
     // 规则说明会遮住页面，但不是超限错误：及时关闭，再等按钮数量更新。
-    await D.waitFor(() => {
-      summaryCount = D.downloadCount(D.findSummaryButton());
-      historyCount = D.downloadCount(D.findHistoryButton());
-      limitError = D.findLimitError();
-      return stopFlag || limitError || D.findLimitDialog() || summaryCount > 0 || historyCount > 0;
-    }, 6000, 300);
+    await D.waitFor(selectionSettled, 6000, 300);
 
     if (D.findLimitDialog() && !stopFlag) {
       await dismissLimitDialog("全选后");
@@ -1618,29 +1652,23 @@ async function selectAllAndVerify(rowCount, maxAttempts = 4) {
         return { ok: false, summaryCount, historyCount, attempts, dialogBlocked: true };
       }
       if (!limitError) {
-        await D.waitFor(() => {
-          summaryCount = D.downloadCount(D.findSummaryButton());
-          historyCount = D.downloadCount(D.findHistoryButton());
-          limitError = D.findLimitError();
-          return stopFlag || limitError || summaryCount > 0 || historyCount > 0;
-        }, 6000, 300);
+        await D.waitFor(selectionSettled, 6000, 300);
       }
     }
-    summaryCount = D.downloadCount(D.findSummaryButton());
-    historyCount = D.downloadCount(D.findHistoryButton());
+    readSelection();
     limitError = D.findLimitError() || limitError;
     if (limitError) {
       logWarning(`全选时出现下载限制（列表 ${rowCount} 行，概要 ${summaryCount} / 手牌 ${historyCount}）`, "selectAll");
       return { ok: false, summaryCount, historyCount, attempts, limitError };
     }
 
-    if (summaryCount > 0 || historyCount > 0) {
+    if (!stopFlag && confirmed) {
       log(`全选成功（第 ${attempts} 次）：概要 ${summaryCount}，手牌 ${historyCount}`, "selectAll");
       return { ok: true, summaryCount, historyCount, attempts };
     }
 
     logWarning(
-      `第 ${attempts} 次全选后条数仍为 0（列表 ${rowCount} 行），重试`,
+      `第 ${attempts} 次全选后${summaryCount || historyCount ? '选中数尚未达到列表行数' : '条数仍为 0'}（列表 ${rowCount} 行），重试`,
       "selectAll"
     );
     await wait(randomBetween(800, 1500));
@@ -1681,11 +1709,11 @@ function setActivity(a) {
 // 用户要求并行：点完就接着勾下一趟、加载下一段。GG 同一用户的请求排队处理，
 // 列表加载真排在打包后面时由 waitForTableSettled 多等（不算超时）；
 // 真没下到的，同步结束后的核对会发现并自动补。
-const pendingStarts = [];   // [{ clickedAtMs, idsBefore, label }]，按点击先后
+const pendingStarts = [];   // [{ clickedAtMs, idsBefore, label, siteDownloadTicket }]，按点击先后
 let pendingTimer = null;
 
-function trackDownloadStart(clickedAtMs, idsBefore, label) {
-  pendingStarts.push({ clickedAtMs, idsBefore, label });
+function trackDownloadStart(clickedAtMs, idsBefore, label, siteDownloadTicket) {
+  pendingStarts.push({ clickedAtMs, idsBefore, label, siteDownloadTicket });
   publishPending();
   schedulePendingCheck();
 }
@@ -1718,11 +1746,16 @@ async function checkPendingStarts() {
     return;
   }
   const list = await ggDownloadIds();
-  // 下载按点击先后开始（GG 排队打包）：新出现的下载依次对给最早还在等的点击
+  // 新版按文件编号匹配，可以接受后点的文件先到。旧版才按时间匹配。
   const claimed = new Set();
+  const reservedTickets = new Set(pendingStarts.map((p) => p.siteDownloadTicket).filter(Boolean));
   for (const p of pendingStarts.slice()) {
-    const hit = list.find((d) => d && !p.idsBefore.has(d.id) && !claimed.has(d.id) &&
-      (d.startTime || 0) >= p.clickedAtMs - 3000);
+    const hit = list.find((d) => {
+      if (!d || p.idsBefore.has(d.id) || claimed.has(d.id)) return false;
+      const ticket = GG_LEDGER.downloadTicket(d.file);
+      return p.siteDownloadTicket ? ticket === p.siteDownloadTicket
+        : !reservedTickets.has(ticket) && (d.startTime || 0) >= p.clickedAtMs - 3000;
+    });
     const secs = Math.round((Date.now() - p.clickedAtMs) / 1000);
     if (hit) {
       claimed.add(hit.id);
@@ -1733,11 +1766,75 @@ async function checkPendingStarts() {
     } else if (Date.now() - p.clickedAtMs > DOWNLOAD_START_WAIT_MS) {
       pendingStarts.splice(pendingStarts.indexOf(p), 1);
       logWarning(`${p.label}点了 ${secs} 秒还没开始下载（同步结束后的核对会发现，缺了会自动补）`, "dlwait");
-    } else {
-      break;   // 前面的还没开始，后面的更不会先开始
+    } else if (!p.siteDownloadTicket) {
+      break;
     }
   }
   publishPending();
+}
+
+function readSiteDownloadTicket(kind, clickedAtMs) {
+  try {
+    const opened = JSON.parse(document.documentElement.dataset.ggDownloadOpen || 'null');
+    const pathKind = kind === 'history' ? 'hand' : 'summary';
+    return opened && opened.kind === pathKind && opened.at >= clickedAtMs ? opened.ticket : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function clickNativeDownloadControl(find) {
+  const visible = () => {
+    const el = find();
+    return el && !el.disabled && D.isVisible(el) ? el : null;
+  };
+  const el = await D.waitFor(() => stopFlag || pauseFlag || visible(), 4000, 100);
+  if (stopFlag) return false;
+  if (pauseFlag) return null;
+  if (!el) throw new Error('下载控件没有显示或暂时不可用');
+  el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+  const point = await D.waitFor(() => {
+    if (stopFlag || pauseFlag) return true;
+    const button = visible();
+    if (!button) return null;
+    const box = button.getBoundingClientRect();
+    const x = (Math.max(0, box.left) + Math.min(innerWidth, box.right)) / 2;
+    const y = (Math.max(0, box.top) + Math.min(innerHeight, box.bottom)) / 2;
+    const hit = document.elementFromPoint(x, y);
+    return hit && button.contains(hit) ? { x, y } : null;
+  }, 4000, 100);
+  if (stopFlag) return false;
+  if (pauseFlag) return null;
+  if (!point || !visible()?.contains(document.elementFromPoint(point.x, point.y))) {
+    throw new Error('页面有遮挡或下载按钮位置已改变');
+  }
+  const at = Date.now();
+  const result = await sendToBackground({ action: 'ggNativeDownloadClick', ...point });
+  if (!result.ok) throw new Error(result.reason || 'Chrome 未能点击下载控件');
+  return at;
+}
+
+async function clickDownloadAutomatically(finder) {
+  while (!stopFlag) {
+    await waitIfPaused();
+    if (stopFlag) break;
+    const result = await sendToBackground({ action: 'ggNativeDownloadAttach' });
+    if (!result.ok) throw new Error(result.reason || '无法连接 Chrome 原生输入');
+    try {
+      const item = finder();
+      if (D.isMenuItem(item) && !D.isVisible(item)) {
+        const openedAt = await clickNativeDownloadControl(D.findDownloadMenuToggle);
+        if (openedAt === null) continue;
+        if (!openedAt) return false;
+      }
+      const clickedAt = await clickNativeDownloadControl(finder);
+      if (clickedAt !== null) return clickedAt;
+    } finally {
+      // 暂停也断开连接，恢复后重新读取按钮位置。
+      await sendToBackground({ action: 'ggNativeDownloadDetach' });
+    }
+  }
+  return false;
 }
 
 async function promptDownload(kind, expectedCount, startStr, endStr, rec, opts = {}) {
@@ -1754,6 +1851,7 @@ async function promptDownload(kind, expectedCount, startStr, endStr, rec, opts =
   // 正确做法：选中被清空就重新全选，然后继续等用户点。
   // 除非用户按"停止"，否则一直等下去。
   let recoverTries = 0;
+  let exportTries = 0;
 
   while (!stopFlag) {
     await waitIfPaused();
@@ -1765,20 +1863,42 @@ async function promptDownload(kind, expectedCount, startStr, endStr, rec, opts =
     const btn = finder();
     if (D.isDownloadReady(btn)) {
       const count = D.downloadCount(btn);
-      log(`请点击下载${label}（${startStr} ~ ${endStr}，共 ${count} 条）`, 'promptDownload');
+      const tracksPopup = D.isMenuItem(btn) && 'ggDownloadOpen' in document.documentElement.dataset;
+      log(`自动下载${label}（${startStr} ~ ${endStr}，共 ${count} 条）`, 'promptDownload');
       // 点之前记下已有的下载，点之后出现的新下载才是这一次的
       const idsBefore = new Set((await ggDownloadIds()).map((d) => d && d.id));
-      const clicked = await waitForUserClick(finder, kind, label, startStr, endStr, count);
-      if (clicked) {
-        // 点击时刻要立刻告诉后台：浏览器随后开始的下载才能和这次点击对上，
-        // 之后才知道那个文件到底下完了还是中断了
-        const clickedAtMs = Date.now();
-        sendToBackground({ action: 'ggDownloadClick' });
+      // 文件可以在点击后立即开始下载，提前告诉后台进入跟踪窗口。
+      await sendToBackground({ action: 'ggDownloadClick' });
+      let clickedAtMs;
+      try {
+        clickedAtMs = await clickDownloadAutomatically(finder);
+      } catch (e) {
+        loopAbortMessage = `无法自动下载${label}：${e.message || e}`;
+        logError(loopAbortMessage, 'promptDownload');
+        return false;
+      }
+      if (clickedAtMs) {
+        diagnoseDownloadClick(label, finder(), clickedAtMs);
         statClick(kind, count);
         log(`已点击下载${label}`, 'promptDownload');
         // 点了按钮不等于下载完成：GG 可能紧接着弹一个确认/准备中的框。
         // 那个框没处理完就推进时间，这一批其实根本没下到。
         const dialogHandled = await waitForDownloadSettled(label);
+        let siteDownloadTicket = null;
+        if (tracksPopup && dialogHandled) {
+          // 等 GG 接受这次下载并打开窗口。文件打包和浏览器下载仍可与后续批次并行。
+          siteDownloadTicket = await D.waitFor(() => stopFlag || readSiteDownloadTicket(kind, clickedAtMs), 12000, 200);
+          if (stopFlag) return false;
+          if (!siteDownloadTicket) {
+            if (++exportTries >= 2) {
+              loopAbortMessage = `GG 未打开${label}下载窗口，当前批次待补下载`;
+              logError(loopAbortMessage, 'promptDownload');
+              return false;
+            }
+            logWarning(`GG 未打开${label}下载窗口，重试本批`, 'promptDownload');
+            continue;
+          }
+        }
         // 点了就记一笔（哪怕弹窗还没处理完就被停止了，settled=false 如实标出）。
         // 扩展看不到文件是否真的下成功，这条记录就是给实时GTO分析模块核对用的。
         if (rec) {
@@ -1787,13 +1907,15 @@ async function promptDownload(kind, expectedCount, startStr, endStr, rec, opts =
             settled: !!dialogHandled,
             clickedAtMs,
             clickedAt: GG_LEDGER ? GG_LEDGER.localIso(clickedAtMs) : null,
+            siteDownloadTicket,
+            automaticDownload: true,
           });
         }
         if (!dialogHandled) return false;   // 用户停止或说明框关闭失败，本批未完成
         // 不等下载开始：记下来在后台对上号，接着做下一步
-        trackDownloadStart(clickedAtMs, idsBefore, label);
+        trackDownloadStart(clickedAtMs, idsBefore, label, siteDownloadTicket);
         if (stopFlag) return false;
-        logSuccess(`下载${label}已完成`, 'promptDownload');
+        log(`等待浏览器开始下载${label}，文件将自动核对`, 'promptDownload');
         return true;
       }
       logWarning(`等待下载${label}时被手动停止`, 'promptDownload');
@@ -1875,67 +1997,60 @@ function recordLedger(rec, kind, status, extra) {
  * Angular 可能在等待期间重建按钮节点，所以每轮都重新查找：
  * 节点换了就把监听和高亮重新挂到新节点上，否则用户点了也收不到。
  */
-function waitForUserClick(finder, kind, label, startStr, endStr, count) {
-  return new Promise((resolve) => {
-    let done = false;
-    let watched = null;
-    let missingSince = 0;
-    const waitingSince = Date.now();
-
-    const onClick = () => finish(true);
-
-    function attach(btn) {
-      if (watched === btn) return;
-      if (watched) watched.removeEventListener('click', onClick);
-      watched = btn;
-      btn.addEventListener('click', onClick);
-      highlightAndPromptDownloadButton(kind);
-    }
-
-    function finish(clicked) {
-      if (done) return;
-      done = true;
-      clearInterval(timer);
-      if (watched) watched.removeEventListener('click', onClick);
-      resolve(clicked);
-    }
-
-    const timer = setInterval(() => {
-      if (stopFlag) return finish(false);
-      if (pauseFlag) return;   // 暂停时继续等，不计时也不放弃
-
-      const btn = finder();
-      if (btn && D.isAttached(btn)) {
-        missingSince = 0;
-        if (btn !== watched) {
-          log(`下载按钮节点已被重建，重新挂监听`, 'promptDownload');
-          attach(btn);
+/**
+ * 下载诊断：用户点了下载之后 20 秒里 GG 做了什么，写一行进运行日志。
+ * 2026-12 改版后点下载菜单经常什么都不发生（没有下载页、浏览器也没下载），原因看不到，
+ * 这里把点击那一刻的菜单/选中状态，以及之后的请求、弹窗、iframe、页面提示都记下来。
+ */
+function diagnoseDownloadClick(label, btn, clickedAtMs) {
+  try {
+    const at = {
+      item: btn ? `${(btn.textContent || '').trim()} aria-checked=${btn.getAttribute('aria-checked')} disabled=${!!btn.disabled}` : '无按钮',
+      selection: (() => { const i = D.selectionInfo(); return i ? `${i.sessions} 场 / ${i.hands} 手` : '读不到'; })(),
+      checkedRows: D.checkedRowCount(),
+    };
+    const added = [];
+    const mo = new MutationObserver((muts) => {
+      for (const m of muts) {
+        for (const n of m.addedNodes) {
+          if (n.nodeType !== 1) continue;
+          const el = /** @type {Element} */ (n);
+          const frames = el.tagName === 'IFRAME' ? [el] : Array.from(el.querySelectorAll ? el.querySelectorAll('iframe') : []);
+          frames.forEach((f) => added.push(`iframe ${String(f.src || '').split('?')[0].replace(location.origin, '') || '(无 src)'}`));
+          if (el.closest && el.closest('.cdk-overlay-container, simple-snack-bar, mat-snack-bar-container, [role="alert"], [role="dialog"]')) {
+            const txt = (el.textContent || '').trim().replace(/\s+/g, ' ').slice(0, 80);
+            if (txt) added.push(`提示 "${txt}"`);
+          }
         }
-      } else if (!missingSince) {
-        missingSince = Date.now();
       }
-
-      const secs = Math.round((Date.now() - waitingSince) / 1000);
-      if (missingSince) {
-        // 按钮不见了就照实说，否则用户只会看到界面卡住不动、不知道为什么
-        const gone = Math.round((Date.now() - missingSince) / 1000);
-        updateStatus(
-          'warning',
-          `下载${label}按钮已消失 ${gone} 秒（页面可能被刷新）。请点"停止"后重新同步。`
-        );
-      } else {
-        updateStatus(
-          'info',
-          `请点击「下载${label}」：${startStr} ~ ${endStr}（${count} 条）— 已等待 ${secs} 秒`
-        );
-      }
-    }, DOWNLOAD_PROMPT_REFRESH_MS);
-
-    const first = finder();
-    if (first) attach(first);
-    updateStatus('info', `请点击「下载${label}」：${startStr} ~ ${endStr}（${count} 条）`);
-  });
+    });
+    mo.observe(document.body, { childList: true, subtree: true });
+    setTimeout(() => {
+      mo.disconnect();
+      let net = [];
+      try { net = JSON.parse(document.documentElement.dataset.ggNetRecent || '[]'); } catch (e) { /* 读不到就空 */ }
+      const after = net.filter((x) => x.t >= clickedAtMs - 300)
+        .map((x) => `${x.k}${x.m ? ' ' + x.m : ''} ${x.u} → ${x.s}${x.ms != null ? ` ${x.ms}ms` : ''}`);
+      log(
+        `下载诊断（${label}，点击后 20 秒）：菜单项 ${at.item}；GG 选中 ${at.selection}，勾了 ${at.checkedRows} 行；` +
+        `请求/调用 ${after.length ? after.join('；') : '无'}；页面变化 ${added.length ? [...new Set(added)].slice(0, 8).join('；') : '无'}`,
+        'dlwait'
+      );
+    }, 20000);
+  } catch (e) {
+    logWarning(`下载诊断出错：${e.message || e}`, 'dlwait');
+  }
 }
+
+// 不在同步时，用户手动点下载菜单也记一行诊断（排查"点了没反应"：GG 有没有发请求、选了多少）
+document.addEventListener('click', (e) => {
+  try {
+    if (!e.isTrusted || currentStatus.isRunning) return;
+    const item = e.target && e.target.closest && e.target.closest('.download-menu button, .download-menu [role="menuitemradio"]');
+    if (!item) return;
+    diagnoseDownloadClick(`手动点击「${(item.textContent || '').trim()}」`, item, Date.now());
+  } catch (err) { /* 诊断失败不影响页面 */ }
+}, true);
 
 /**
  * 等表格加载完成。
@@ -2367,7 +2482,7 @@ async function downloadInChunks(chunkSize, startStr, endStr, inHistoryWindow, re
     }
   }
   D.clearSelection();
-  logSuccess(`${startStr} ~ ${endStr} 分 ${round} 趟下载完成`, "chunk");
+  log(`${startStr} ~ ${endStr} 已点击 ${round} 趟下载，等待文件核对`, "chunk");
   return true;
 }
 
@@ -2655,6 +2770,9 @@ async function loopDownload(opts = {}) {
   // 但连着失败多次说明页面结构真的不对了，继续跑只会白白跳过数据。
   let failStreak = 0;
   const MAX_FAIL_STREAK = 3;
+  // 日期下拉都操作不了（找不到 / 不可见 / 点不开）：页面本身不可用。
+  // 补下载时一批都没成而且是这个原因，再补几轮也一样，直接中止（线上 1.4.2：中止后又空跑 3 轮补下载）
+  let pageUnusable = false;
   // 游标不前进的重做（瞬时空表复查 / 超限缩小跨度）必须有上限，否则会死循环
   let redoCount = 0;
   const MAX_REDO = 2;
@@ -2821,11 +2939,11 @@ async function loopDownload(opts = {}) {
       }
     }
 
-    logError(
-      `连续 ${failStreak} 批都没能操作页面，已中止。` +
-      `请刷新 PokerCraft 页面重试；若仍失败，把控制台的自检表发给开发者。`,
-      "loopDownload"
-    );
+    const message = `连续 ${failStreak} 批都没能操作页面，已中止。` +
+      `请刷新 PokerCraft 页面重试；若仍失败，把控制台的自检表发给开发者。`;
+    logError(message, "loopDownload");
+    // 必须记下中止原因：否则 runAutomation 会当同步正常结束，接着去核对、拿失败的日期段反复补下载
+    loopAbortMessage = message;
     currentStatus.isRunning = false;
     return true;
   };
@@ -3061,49 +3179,92 @@ async function loopDownload(opts = {}) {
         break;
       }
 
-      // 1. 展开“日期”下拉列表
-      const dateSelect = D.findDateSelect();
-      if (!dateSelect) {
-        logStepFailure('未找到日期下拉列表(mat-select)');
-        if (await bailOnFailure()) { record('中止', '未找到日期下拉'); dumpJournal(); return; }
-        advance('失败', '未找到日期下拉列表'); continue;
-      }
-      log(`找到日期下拉: ${describeEl(dateSelect)}`, "loopDownload");
-      log("点击日期下拉列表...", "loopDownload");
-      // mat-select 的 click 绑在内部 trigger 上，点宿主元素不一定生效
-      await simulateHumanClick(D.selectTrigger(dateSelect));
-      // 等面板真的渲染出来（cdk-overlay 是异步插入的）
-      const opened = await D.waitFor(() => D.listOpenOptions().length > 0, 6000);
-      if (!opened) {
-        logStepFailure('点击后日期下拉面板没有打开', {
-          'aria-expanded': dateSelect.getAttribute('aria-expanded'),
-          'overlay 容器数': document.querySelectorAll('.cdk-overlay-container').length,
-        });
-        if (await bailOnFailure()) { record('中止', '日期下拉没打开'); dumpJournal(); return; }
-        advance('失败', '点击后日期下拉面板没有打开'); continue;
-      }
-      log(`下拉面板已展开，共 ${D.listOpenOptions().length} 个选项: ` +
-          D.listOpenOptions().map(o => o.textContent.trim()).join(' | '), "loopDownload");
-      if (stopFlag) { stopNow(); return; }
-      await waitIfPaused();
+      // 1~2. 打开自定义日期范围。
+      // 2026-12 改版：日期是一排预设按钮（24小时 / 7 天 / 30 天 / 自定义），点"自定义"后才出现日期范围输入框；
+      // 旧版是日期下拉 → "定制范围"。页面上有预设按钮组就走新版，否则走旧版。
+      const customPreset = D.findCustomPresetButton();
+      if (customPreset) {
+        if (!D.isPresetActive(customPreset) || !D.findDateRangeInputs()) {
+          log(`点击日期预设"${customPreset.textContent.trim()}"...`, "loopDownload");
+          await simulateHumanClick(customPreset);
+        }
+        const rangeReady = await D.waitFor(() => {
+          const inputs = D.findDateRangeInputs();
+          // 输入框是 readonly 的窄文本框，看可见性用外面的 mat-date-range-input
+          const box = inputs && (inputs.start.closest('mat-date-range-input') || inputs.start);
+          return box && D.isVisible(box) ? inputs : null;
+        }, 6000);
+        if (!rangeReady) {
+          pageUnusable = true;
+          logStepFailure(`点了"${customPreset.textContent.trim()}"后没有出现日期范围输入框（${describeHidden(customPreset)}）`);
+          if (await bailOnFailure()) { record('中止', '自定义日期框没出现'); dumpJournal(); return; }
+          advance('失败', '自定义日期框没出现'); continue;
+        }
+        await wait(randomBetween(400, 900));
+      } else {
+        // 1. 展开“日期”下拉列表
+        // 页面刚切过来、还在渲染时，日期下拉可能已在 DOM 里但尺寸为 0；先等它真的显示出来再点，
+        // 每次重新找（Angular 可能换掉节点，也可能有隐藏的另一份）
+        let dateSelect = D.findDateSelect();
+        if (dateSelect && !D.isVisible(D.selectTrigger(dateSelect))) {
+          log("日期下拉还不可见，等页面渲染...", "loopDownload");
+          dateSelect = (await D.waitFor(() => {
+            const el = D.findDateSelect();
+            return el && D.isVisible(D.selectTrigger(el)) ? el : null;
+          }, 15000, 500)) || D.findDateSelect();
+        }
+        if (!dateSelect) {
+          pageUnusable = true;
+          logStepFailure('未找到日期下拉列表(mat-select)');
+          if (await bailOnFailure()) { record('中止', '未找到日期下拉'); dumpJournal(); return; }
+          advance('失败', '未找到日期下拉列表'); continue;
+        }
+        const dateTrigger = D.selectTrigger(dateSelect);
+        if (!D.isVisible(dateTrigger)) {
+          // 不点了（点不可见的元素什么也不会发生），把为什么不可见写进日志，用户导出的日志里就能看到
+          pageUnusable = true;
+          logStepFailure(`日期下拉在页面上不可见（${describeHidden(dateTrigger)}）`);
+          if (await bailOnFailure()) { record('中止', '日期下拉不可见'); dumpJournal(); return; }
+          advance('失败', '日期下拉不可见'); continue;
+        }
+        log(`找到日期下拉: ${describeEl(dateSelect)}`, "loopDownload");
+        log("点击日期下拉列表...", "loopDownload");
+        // mat-select 的 click 绑在内部 trigger 上，点宿主元素不一定生效
+        await simulateHumanClick(dateTrigger);
+        // 等面板真的渲染出来（cdk-overlay 是异步插入的）
+        const opened = await D.waitFor(() => D.listOpenOptions().length > 0, 6000);
+        if (!opened) {
+          pageUnusable = true;
+          logStepFailure('点击后日期下拉面板没有打开', {
+            'aria-expanded': dateSelect.getAttribute('aria-expanded'),
+            'overlay 容器数': document.querySelectorAll('.cdk-overlay-container').length,
+          });
+          if (await bailOnFailure()) { record('中止', '日期下拉没打开'); dumpJournal(); return; }
+          advance('失败', '点击后日期下拉面板没有打开'); continue;
+        }
+        log(`下拉面板已展开，共 ${D.listOpenOptions().length} 个选项: ` +
+            D.listOpenOptions().map(o => o.textContent.trim()).join(' | '), "loopDownload");
+        if (stopFlag) { stopNow(); return; }
+        await waitIfPaused();
 
-      // 2. 选择“定制范围”。
-      // 旧代码写死 #mat-option-5，而 mat-option 的 id 是全局自增的，
-      // 页面上有几个下拉、渲染顺序怎么样都会让这个序号变，所以改成按文案找。
-      const customRangeOption = D.findCustomRangeOption();
-      if (!customRangeOption) {
-        logStepFailure('未找到"定制范围"选项', {
-          '实际选项': D.listOpenOptions().map(o => o.textContent.trim()),
-        });
-        D.closeOverlay();
-        if (await bailOnFailure()) { record('中止', '未找到定制范围'); dumpJournal(); return; }
-        advance('失败', '未找到"定制范围"选项'); continue;
+        // 2. 选择“定制范围”。
+        // 旧代码写死 #mat-option-5，而 mat-option 的 id 是全局自增的，
+        // 页面上有几个下拉、渲染顺序怎么样都会让这个序号变，所以改成按文案找。
+        const customRangeOption = D.findCustomRangeOption();
+        if (!customRangeOption) {
+          logStepFailure('未找到"定制范围"选项', {
+            '实际选项': D.listOpenOptions().map(o => o.textContent.trim()),
+          });
+          D.closeOverlay();
+          if (await bailOnFailure()) { record('中止', '未找到定制范围'); dumpJournal(); return; }
+          advance('失败', '未找到"定制范围"选项'); continue;
+        }
+        log(`找到定制范围选项（${customRangeOption.textContent.trim()}），准备点击...`, "loopDownload");
+        await simulateHumanClick(customRangeOption);
+        await wait(randomBetween(1200, 2400));
+        if (stopFlag) { stopNow(); return; }
+        await waitIfPaused();
       }
-      log(`找到定制范围选项（${customRangeOption.textContent.trim()}），准备点击...`, "loopDownload");
-      await simulateHumanClick(customRangeOption);
-      await wait(randomBetween(1200, 2400));
-      if (stopFlag) { stopNow(); return; }
-      await waitIfPaused();
 
       // 3. 输入开始日期和结束日期
       log(`输入日期范围：${startStr} - ${endStr}`, "loopDownload");
@@ -3124,6 +3285,11 @@ async function loopDownload(opts = {}) {
         logStepFailure('未找到"显示"按钮');
         if (await bailOnFailure()) { record('中止', '未找到显示按钮'); dumpJournal(); return; }
         advance('失败', '未找到"显示"按钮'); continue;
+      }
+      // 改版后拿"刷新"代替"显示"：改日期时页面可能已经自己发了查询，先等它回来，
+      // 否则两次查询背靠背，表格连续清空重填，指纹/空表判断都会乱
+      if (showButton.closest('app-refresh-button') || showButton.classList.contains('refresh-btn')) {
+        await D.waitFor(() => D.netState().inflight === 0 && !D.isLoading(), 15000, 200);
       }
       // 点之前记一份表格指纹和网络计数快照。
       // 网络快照必须在点击之前取 —— 请求是在点击处理里同步发出的，
@@ -3457,6 +3623,7 @@ async function loopDownload(opts = {}) {
           if (stopFlag) { stopNow(); return true; }
           contiguous = false;
           const failed = { kinds: chunkFailedKinds, chunk: true };
+          if (loopAbortMessage) { record('中止', loopAbortMessage, failed); dumpJournal(); return true; }
           if (await bailOnFailure()) { record('中止', '分趟下载异常', failed); dumpJournal(); return true; }
           advance('未下载', `分趟下载未完成（上限 ${capHint}）`, failed);
           return false;
@@ -3591,6 +3758,7 @@ async function loopDownload(opts = {}) {
         if (!ok) allDownloaded = false;
       }
       if (stopFlag) { stopNow(); return; }   // 概要那步被停止了就别再弹手牌的提示
+      if (loopAbortMessage) { record('中止', loopAbortMessage); dumpJournal(); return; }
 
       // 9. 下载历史手牌记录（GG 只保留最近 3 个月，更早的批次直接跳过）
       if (roundEnd < earliestHistory) {
@@ -3607,6 +3775,7 @@ async function loopDownload(opts = {}) {
       }
 
       if (stopFlag) { stopNow(); return; }
+      if (loopAbortMessage) { record('中止', loopAbortMessage, { kinds: ['history'] }); dumpJournal(); return; }
       await waitIfPaused();
 
       if (!allDownloaded) {
@@ -3665,6 +3834,12 @@ async function loopDownload(opts = {}) {
   if (!repair && density.rate > 0) await saveDensity(pageType, density.rate);
   // 补下载只跑一段，结果交给 runRepair 汇总；运行状态也由它统一收尾
   if (repair) {
+    if (!stopFlag && !syncedBatches && pageUnusable) {
+      // 一批都没成，而且是连日期下拉都操作不了：页面本身不可用，后面几段、几轮补下载都会一样失败
+      loopAbortMessage = '补下载时页面操作不了（日期下拉不可用），已中止。请刷新 PokerCraft 页面后再点开始同步';
+      logError(loopAbortMessage, "repair");
+      return null;
+    }
     const ok = contiguous && !stopFlag;
     (ok ? logSuccess : logWarning)(
       `补下载 ${plan.from} ~ ${plan.to}：${ok ? '已完成' : '有批次没完成，可稍后再补一次'}`,
@@ -3733,6 +3908,7 @@ async function repairSegments(segments) {
 
 /** 旧入口（侧边栏的 repair 消息）：补完直接收尾。现在补下载都在同步收尾阶段自动进行。 */
 async function runRepair(segments) {
+  loopAbortMessage = null;
   try {
     const r = await repairSegments(segments);
     if (stopFlag) {
@@ -3742,7 +3918,8 @@ async function runRepair(segments) {
     logError(e, "runRepair");
   } finally {
     currentStatus.isRunning = false;
-    updateStatus(stopFlag ? "warning" : "success", stopFlag ? "补下载已停止" : "补下载结束");
+    if (loopAbortMessage) updateStatus("error", loopAbortMessage);
+    else updateStatus(stopFlag ? "warning" : "success", stopFlag ? "补下载已停止" : "补下载结束");
   }
 }
 
@@ -3841,83 +4018,6 @@ async function waitForButtonClickable(finder, context = "", timeout = 10000) {
   return null;
 }
 
-// 查找下载按钮并高亮提示用户手动点击
-function highlightAndPromptDownloadButton(type) {
-  let button, tipText;
-  if (type === 'summary') {
-    button = D.findSummaryButton();
-    tipText = '请手动点击此按钮下载游戏概要信息';
-  } else if (type === 'history') {
-    button = D.findHistoryButton();
-    tipText = '请手动点击此按钮下载历史手牌记录';
-  } else {
-    return;
-  }
-  if (!button) {
-    logError(`未找到${tipText}按钮`, 'highlightAndPromptDownloadButton');
-    return;
-  }
-  // 重复调用时先清掉上一轮留下的气泡
-  const stale = button.parentElement && button.parentElement.querySelector('.ggpoker-download-tip');
-  if (stale) stale.remove();
-
-  // 添加高亮动画
-  button.style.boxShadow = '0 0 16px 6px #ff9800, 0 0 32px 12px #fffbe6';
-  button.style.position = 'relative';
-  button.style.transition = 'box-shadow 0.3s';
-
-  // 添加提示气泡
-  let tip = document.createElement('div');
-  tip.textContent = tipText;
-  tip.style.position = 'absolute';
-  tip.style.top = '-56px';
-  tip.style.left = '50%';
-  tip.style.transform = 'translateX(-50%)';
-  tip.style.background = '#fffbe6';
-  tip.style.color = '#d35400';
-  tip.style.padding = '8px 20px';
-  tip.style.border = '1.5px solid #ff9800';
-  tip.style.borderRadius = '8px';
-  tip.style.fontSize = '16px';
-  tip.style.zIndex = '9999';
-  tip.style.boxShadow = '0 4px 16px rgba(0,0,0,0.10)';
-  tip.style.opacity = '0';
-  tip.style.transition = 'opacity 0.5s';
-  tip.className = 'ggpoker-download-tip';
-
-  // 小三角
-  let triangle = document.createElement('div');
-  triangle.style.position = 'absolute';
-  triangle.style.top = '100%';
-  triangle.style.left = '50%';
-  triangle.style.transform = 'translateX(-50%)';
-  triangle.style.width = '0';
-  triangle.style.height = '0';
-  triangle.style.borderLeft = '10px solid transparent';
-  triangle.style.borderRight = '10px solid transparent';
-  triangle.style.borderTop = '10px solid #fffbe6';
-  triangle.style.filter = 'drop-shadow(0 1px 1px #ff9800)';
-  tip.appendChild(triangle);
-
-  button.parentElement.appendChild(tip);
-
-  // 动画淡入
-  setTimeout(() => { tip.style.opacity = '1'; }, 50);
-
-  // 点击后移除高亮和提示
-  button.addEventListener('click', function removeTipOnce() {
-    button.style.boxShadow = '';
-    let oldTip = button.parentElement.querySelector('.ggpoker-download-tip');
-    if (oldTip) {
-      oldTip.style.opacity = '0';
-      setTimeout(() => oldTip.remove(), 500);
-    }
-    button.removeEventListener('click', removeTipOnce);
-  });
-}
-
-// 后续将在此实现页面内容采集与交互
-
 function sendMessage(action, data = {}) {
   chrome.tabs.query({active: true, currentWindow: true}, function(tabs) {
     if (tabs[0]) {
@@ -3931,8 +4031,6 @@ function sendMessage(action, data = {}) {
   });
 }
 
-// 旧的 waitForUserClickOrTimeout 已删除：有数据就必须等用户点，不能超时跳过。
-// 现在用 waitForUserClick（无超时，只响应停止）。
   // 卡住时敲 ggBlockers() 看当前屏幕上到底挡着什么（弹窗/转圈/遮罩）
   window.ggBlockers = function () {
     const b = D.describeBlockers();

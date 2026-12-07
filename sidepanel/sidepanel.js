@@ -352,6 +352,35 @@ chrome.storage.onChanged && chrome.storage.onChanged.addListener((changes, area)
   }
 });
 
+// 日志始终跟到最新一条；只有用户手动往上翻时暂停跟随（翻回底部或 20 秒没再翻就恢复）。
+// 以前只在"本来就在底部"时才跟随：面板刚显示、首次渲染时判断不准，之后就一直停在上面不动了。
+const LOG_HOLD_MS = 20000;
+let logHoldUntil = 0;
+let logAutoScrolling = false;
+function logScroller() { return statusDiv.parentElement; }
+function logAtBottom() {
+  const el = logScroller();
+  return el.scrollTop + el.clientHeight >= el.scrollHeight - 30;
+}
+function scrollLogToBottom(force) {
+  if (!force && Date.now() < logHoldUntil) return;
+  const go = () => {
+    const el = logScroller();
+    logAutoScrolling = true;
+    el.scrollTop = el.scrollHeight;
+    // scroll 事件是异步的，等它过去再放开标记
+    setTimeout(() => { logAutoScrolling = false; }, 50);
+  };
+  go();
+  requestAnimationFrame(go);   // 刚改完 innerHTML 时布局可能还没算完，下一帧再滚一次
+}
+logScroller().addEventListener('scroll', () => {
+  if (logAutoScrolling) return;
+  logHoldUntil = logAtBottom() ? 0 : Date.now() + LOG_HOLD_MS;
+});
+// 面板从隐藏变可见（登录后、切回来）时 scrollHeight 才算得出来，这时补滚一次
+new ResizeObserver(() => scrollLogToBottom()).observe(logScroller());
+
 function renderLog(status) {
   const lines = [];
   if (runLog && runLog.length) {
@@ -380,9 +409,6 @@ function renderLog(status) {
   const last = runLog && runLog.length ? runLog[runLog.length - 1] : null;
   const sig = `${lines.length}|${last ? last.at + last.msg : ''}`;
   if (sig === lastLogSig) return;
-  const atBottom =
-    statusDiv.parentElement.scrollTop + statusDiv.parentElement.clientHeight >=
-    statusDiv.parentElement.scrollHeight - 30;
 
   statusDiv.innerHTML = lines
     .map((e) => {
@@ -397,10 +423,7 @@ function renderLog(status) {
     .join('');
 
   lastLogSig = sig;
-  // 本来就在底部才自动跟随
-  if (atBottom) {
-    statusDiv.parentElement.scrollTop = statusDiv.parentElement.scrollHeight;
-  }
+  scrollLogToBottom();
 }
 
 // 日志内容来自页面，必须转义后再塞进 innerHTML

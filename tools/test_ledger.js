@@ -109,6 +109,25 @@ const cases = {
   "确认无数据：算入库": () => {
     assert.deepStrictEqual(confirmed([rec({ kind: "history", status: "no_data" })], "history"), WHOLE);
   },
+  "新版下载按 GG 文件编号配对，文件乱序、手动下载和旧记录都不串批": () => {
+    const first = "00000000-0000-0000-0000-000000000001";
+    const second = "00000000-0000-0000-0000-000000000002";
+    const notStarted = "00000000-0000-0000-0000-000000000003";
+    const manual = "00000000-0000-0000-0000-000000000004";
+    const clicks = [
+      rec({ kind: "summary", clickedAtMs: 1000 }),
+      rec({ kind: "summary", clickedAtMs: 2000, siteDownloadTicket: first }),
+      rec({ kind: "summary", clickedAtMs: 3000, siteDownloadTicket: second }),
+      rec({ kind: "history", clickedAtMs: 4000, siteDownloadTicket: notStarted }),
+    ];
+    const downloads = [
+      { id: 20, startTime: 6000, file: `C:\\Downloads\\${second}.zip` },
+      { id: 10, startTime: 7000, file: `C:\\Downloads\\${first} (1).zip` },
+      { id: 30, startTime: 8000, file: `C:\\Downloads\\${manual}.zip` },
+    ];
+    assert.deepStrictEqual(L.attachDownloads(clicks, downloads).map((entry) => entry.download?.id),
+      [30, 10, 20, undefined]);
+  },
 };
 
 let failed = 0;

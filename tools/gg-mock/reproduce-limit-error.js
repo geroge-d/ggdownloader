@@ -90,6 +90,170 @@ async function checkDownloadSettled() {
   console.log("[收尾通过] 下载后说明框关闭才算收尾，关闭失败保留未完成。");
 }
 
+async function checkSelectAllCount() {
+  let checked = false;
+  let samples = 0;
+  const toggle = { click() { checked = true; } };
+  const summary = {};
+  const history = {};
+  const sessions = () => checked && samples >= 2 ? 454 : 1;
+  const ctx = {
+    stopFlag: false,
+    waitIfPaused: async () => {},
+    describeEl: () => 'checkbox',
+    log() {}, logWarning() {},
+    D: {
+      findSelectAllCheckbox: () => toggle,
+      isSelectAllChecked: () => checked,
+      isAttached: () => true,
+      findSummaryButton: () => summary,
+      findHistoryButton: () => history,
+      isMenuItem: () => true,
+      selectionInfo: () => ({ sessions: sessions(), hands: sessions() === 1 ? 36 : 30210 }),
+      downloadCount: (b) => b === summary ? sessions() : (sessions() === 1 ? 36 : 30210),
+      findLimitError: () => null,
+      findLimitDialog: () => null,
+      async waitFor(read) {
+        while (samples < 5) {
+          if (read()) return true;
+          samples++;
+        }
+        return false;
+      },
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(realFunction('selectAllAndVerify'), ctx);
+  const result = await ctx.selectAllAndVerify(454);
+  assert.equal(result.ok, true);
+  assert.equal(result.summaryCount, 454, '刚全选后的旧计数 1 不得写进下载记录');
+  assert.equal(result.historyCount, 30210);
+  console.log('[全选计数通过] 等新版页脚反映全部场次后再下载。');
+}
+
+async function checkDownloadPopup() {
+  const ticket = "00000000-0000-0000-0000-000000000010";
+  const href = `https://my.pokercraft.com/embedded/download/summary/${ticket}`;
+  const button = {};
+  const ledger = [];
+  let clicks = 0;
+  let trackedTicket;
+  const ctx = {
+    URL,
+    location: { href, origin: new URL(href).origin },
+    document: { documentElement: { dataset: {} } },
+    open: () => clicks > 1 ? {} : null,
+    D: {
+      findLimitDialog: () => null,
+      findSummaryButton: () => button,
+      isMenuItem: () => true,
+      isDownloadReady: () => true,
+      downloadCount: () => 493,
+      waitFor: async (read) => read(),
+    },
+    stopFlag: false,
+    GG_LEDGER: { localIso: (ms) => new Date(ms).toISOString() },
+    waitIfPaused: async () => {},
+    ggDownloadIds: async () => [],
+    async clickDownloadAutomatically() {
+      const at = Date.now();
+      clicks++;
+      ctx.open(href);
+      return at;
+    },
+    waitForDownloadSettled: async () => true,
+    diagnoseDownloadClick() {}, sendToBackground() {}, statClick() {}, log() {}, logWarning() {},
+    recordLedger: (...args) => ledger.push(args),
+    trackDownloadStart: (at, seen, label, id) => { trackedTicket = id; },
+  };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(fs.readFileSync(path.join(ROOT, "network-probe.js"), "utf8"), ctx);
+  for (const name of ["readSiteDownloadTicket", "promptDownload"]) vm.runInContext(realFunction(name), ctx);
+  assert.equal(await ctx.promptDownload('summary', 493, '2026-02-19', '2026-03-21', {}), true);
+  assert.equal(clicks, 2, "点击未打开下载窗口时，应停留在当前批次等下一次点击");
+  assert.equal(ledger.length, 1);
+  assert.equal(ledger[0][3].siteDownloadTicket, ticket);
+  assert.equal(trackedTicket, ticket);
+  console.log("[下载确认通过] 只在 GG 成功打开下载窗口后记录文件编号。");
+}
+
+async function checkNativeDownloadClick() {
+  const calls = [];
+  const button = {};
+  const toggle = {};
+  let open = false;
+  let pauseOnClick = false;
+  const ctx = {
+    D: {
+      isMenuItem: () => true,
+      findDownloadMenuToggle: () => toggle,
+      isVisible: (el) => el === toggle || open,
+    },
+    stopFlag: false,
+    waitIfPaused: async () => {},
+    async sendToBackground({ action }) { calls.push(action); return { ok: true }; },
+    async clickNativeDownloadControl(find) {
+      const el = find();
+      calls.push(el === toggle ? 'download icon' : 'export item');
+      if (pauseOnClick) { pauseOnClick = false; return null; }
+      if (el === toggle) open = true;
+      return Date.now();
+    },
+  };
+  vm.createContext(ctx);
+  vm.runInContext(realFunction('clickDownloadAutomatically'), ctx);
+  assert.ok(await ctx.clickDownloadAutomatically(() => button));
+  assert.deepEqual(calls, ['ggNativeDownloadAttach', 'download icon', 'export item', 'ggNativeDownloadDetach']);
+  calls.length = 0;
+  assert.ok(await ctx.clickDownloadAutomatically(() => button));
+  assert.deepEqual(calls, ['ggNativeDownloadAttach', 'export item', 'ggNativeDownloadDetach']);
+  calls.length = 0;
+  pauseOnClick = true;
+  assert.ok(await ctx.clickDownloadAutomatically(() => button));
+  assert.deepEqual(calls, [
+    'ggNativeDownloadAttach', 'export item', 'ggNativeDownloadDetach',
+    'ggNativeDownloadAttach', 'export item', 'ggNativeDownloadDetach',
+  ]);
+  console.log('[自动下载通过] 两步原生点击依次执行，已有菜单时直接点击下载项。');
+}
+
+async function checkNativeDownloadBridge() {
+  const bgSource = fs.readFileSync(path.join(ROOT, "background.js"), "utf8");
+  const calls = [];
+  const sender = { tab: { id: 7 }, frameId: 0, documentId: 'current', url: 'https://my.pokercraft.com/tournament' };
+  const ctx = {
+    nativeDownloadSessions: new Map(),
+    setTimeout() {}, clearTimeout() {},
+    chrome: {
+      tabs: { get: async () => ({ url: sender.url }) },
+      debugger: {
+        async attach(target) { calls.push(['attach', target.tabId]); },
+        async sendCommand(target, command, params) { calls.push([command, target.tabId, params.type]); },
+        async detach(target) { calls.push(['detach', target.tabId]); },
+      },
+    },
+  };
+  vm.createContext(ctx);
+  for (const name of ['nativeDownloadInput', 'releaseNativeDownload']) {
+    vm.runInContext(bgSource.match(new RegExp(`^async function ${name}\\([^]*?^}`, 'm'))[0], ctx);
+  }
+  const attach = { action: 'ggNativeDownloadAttach' };
+  const click = { action: 'ggNativeDownloadClick', x: 20, y: 30 };
+  await assert.rejects(ctx.nativeDownloadInput(attach, { ...sender, url: 'https://example.com/' }), /只能从 PokerCraft/);
+  await assert.rejects(ctx.nativeDownloadInput(attach, { ...sender, frameId: 2 }), /只能从 PokerCraft/);
+  await ctx.nativeDownloadInput(attach, sender);
+  await assert.rejects(ctx.nativeDownloadInput(click, { ...sender, documentId: 'old' }), /原生输入已断开/);
+  await ctx.nativeDownloadInput(click, sender);
+  await ctx.nativeDownloadInput({ action: 'ggNativeDownloadDetach' }, sender);
+  assert.deepEqual(calls, [
+    ['attach', 7], ['Input.dispatchMouseEvent', 7, 'mousePressed'],
+    ['Input.dispatchMouseEvent', 7, 'mouseReleased'], ['detach', 7],
+  ]);
+  assert.equal(ctx.nativeDownloadSessions.size, 0);
+  console.log('[原生输入通过] 仅接受当前 PokerCraft 顶层文档，点击后解除连接。');
+}
+
 async function simulate(mode, promptRecovery = false, rowCount = 35) {
   const logs = [];
   const ledger = [];
@@ -130,7 +294,11 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
     logs.push({ at: now, level, context, message: String(message) });
   };
   const warning = write("warning");
-  const button = { textContent: "Download" };
+  const button = {
+    textContent: "Download",
+    closest: () => null,
+    classList: { contains: () => false },
+  };
   const historyButton = { textContent: "0 Game Histories" };
   const header = {
     click() {
@@ -151,6 +319,7 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
     isAttached: () => true,
     findSummaryButton: () => button,
     findHistoryButton: () => historyButton,
+    isMenuItem: () => false,
     downloadCount: (el) => el === historyButton ? 0 : count,
     isDownloadReady: (el) => !hasDialog() && (el === historyButton ? 0 : count) > 0,
     findLimitDialog: () => hasDialog() ? { text: "下载限制：游戏摘要最多可下载最近 12 个月内的 500 个摘要。" } : null,
@@ -188,7 +357,9 @@ async function simulate(mode, promptRecovery = false, rowCount = 35) {
       } while (now < deadline);
       return false;
     },
+    findCustomPresetButton: () => null,
     findDateSelect: () => button,
+    isVisible: () => true,
     selectTrigger: (el) => el,
     listOpenOptions: () => [{ textContent: "定制范围" }],
     findCustomRangeOption: () => button,
@@ -297,6 +468,10 @@ async function main() {
   checkLimitDetection();
   await checkLearnedCaps();
   await checkDownloadSettled();
+  await checkSelectAllCount();
+  await checkDownloadPopup();
+  await checkNativeDownloadClick();
+  await checkNativeDownloadBridge();
   for (const mode of ["info", "info-before-count", "info-chunk"]) {
     const info = await simulate(mode);
     assert.equal(info.result.ok, true, `${mode}: 关闭规则说明后应继续下载`);

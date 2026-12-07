@@ -771,6 +771,69 @@ const GG_LAST_CLICK_KEY = 'ggLastDownloadClickAt';
 const GG_DOWNLOAD_WINDOW_MS = 15 * 60 * 1000;
 const GG_DOWNLOADS_MAX = 300;
 
+// 下载控件要求浏览器原生输入。每次只连接发起同步的 PokerCraft 标签页，点完立即断开。
+const nativeDownloadSessions = new Map();
+const NATIVE_DOWNLOAD_ACTIONS = new Set(['ggNativeDownloadAttach', 'ggNativeDownloadClick', 'ggNativeDownloadDetach']);
+
+async function releaseNativeDownload(tabId, session) {
+  if (nativeDownloadSessions.get(tabId) !== session) return;
+  clearTimeout(session.timer);
+  try {
+    await chrome.debugger.detach({ tabId });
+  } finally {
+    if (nativeDownloadSessions.get(tabId) === session) nativeDownloadSessions.delete(tabId);
+  }
+}
+
+async function nativeDownloadInput(message, sender) {
+  const tabId = sender.tab?.id;
+  const page = /^https:\/\/my\.pokercraft\.com\/(?:tournament|rush-and-cash|holdem|plo|battle-royale|spin-and-gold|aof|short-deck)\/?(?:[?#].*)?$/;
+  if (!Number.isInteger(tabId) || sender.frameId !== 0 || !page.test(sender.url || '')) {
+    throw new Error('自动下载只能从 PokerCraft 牌局列表发起');
+  }
+  const target = { tabId };
+  const session = nativeDownloadSessions.get(tabId);
+  if (message.action === 'ggNativeDownloadDetach') {
+    if (session?.documentId === sender.documentId) await releaseNativeDownload(tabId, session);
+    return;
+  }
+  const tab = await chrome.tabs.get(tabId);
+  if (tab.url !== sender.url) throw new Error('PokerCraft 页面已切换');
+  if (message.action === 'ggNativeDownloadAttach') {
+    if (nativeDownloadSessions.has(tabId)) throw new Error('这个标签页正在触发下载');
+    const current = { documentId: sender.documentId, timer: null };
+    nativeDownloadSessions.set(tabId, current);
+    try {
+      await chrome.debugger.attach(target, '1.3');
+    } catch (e) {
+      nativeDownloadSessions.delete(tabId);
+      throw e;
+    }
+    current.timer = setTimeout(() => releaseNativeDownload(tabId, current).catch(() => {}), 20000);
+    return;
+  }
+  if (!session || session.documentId !== sender.documentId) throw new Error('Chrome 原生输入已断开');
+  const { x, y } = message;
+  if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || y < 0) throw new Error('下载按钮位置无效');
+  const mouse = { x, y, button: 'left', clickCount: 1 };
+  await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', { ...mouse, type: 'mousePressed' });
+  await chrome.debugger.sendCommand(target, 'Input.dispatchMouseEvent', { ...mouse, type: 'mouseReleased' });
+}
+
+chrome.debugger.onDetach.addListener(({ tabId }) => {
+  const session = nativeDownloadSessions.get(tabId);
+  if (!session) return;
+  clearTimeout(session.timer);
+  nativeDownloadSessions.delete(tabId);
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!NATIVE_DOWNLOAD_ACTIONS.has(message.action)) return;
+  nativeDownloadInput(message, sender).then(() => sendResponse({ ok: true }),
+    (e) => sendResponse({ ok: false, reason: String(e.message || e) }));
+  return true;
+});
+
 // 串行化：onCreated / onChanged 可能连着来，读-改-写不能交错
 let ggDownloadsChain = Promise.resolve();
 
@@ -849,11 +912,26 @@ function scheduleAutoVerify(reason) {
   autoVerifyTimer = setTimeout(() => runAutoVerify(reason), 3000);
 }
 
+async function closeCompletedNativeDownloadTabs() {
+  const tabs = await chrome.tabs.query({ url: 'https://my.pokercraft.com/embedded/download/*' });
+  if (!tabs.length) return;
+  const st = await storageGet([GG_DOWNLOADS_KEY, self.GG_LEDGER.STORAGE_KEY]);
+  const completed = new Set((st[GG_DOWNLOADS_KEY] || []).filter(d => d.state === 'complete')
+    .map(d => self.GG_LEDGER.downloadTicket(d.file)).filter(Boolean));
+  const received = new Set((st[self.GG_LEDGER.STORAGE_KEY] || []).filter(e => e.automaticDownload && completed.has(e.siteDownloadTicket))
+    .map(e => e.siteDownloadTicket));
+  for (const tab of tabs) {
+    const id = new URL(tab.url).pathname.split('/').filter(Boolean).at(-1);
+    if (received.has(id)) await chrome.tabs.remove(tab.id).catch(() => {});
+  }
+}
+
 async function runAutoVerify(reason) {
   if (!self.GG_RTGTO) return;
   if (autoVerifyRunning) { autoVerifyAgain = true; return; }
   autoVerifyRunning = true;
   try {
+    await closeCompletedNativeDownloadTabs().catch((e) => bgLog('warn', 'download', `关闭已完成的下载窗口失败：${e.message}`));
     const out = await self.GG_RTGTO.verifyPending({ onlyFinished: true, trigger: 'auto' });
     if (out.status === 'done') {
       const c = out.counts || {};

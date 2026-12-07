@@ -127,13 +127,19 @@
    */
   function findDateSelect() {
     const labels = R("dateSelectLabels");
+    // 页面上可能有好几份（比如窄屏/宽屏两套筛选栏，其中一份是隐藏的）：
+    // 优先返回看得见的那个，都看不见才返回第一个命中的
+    const shown = (el) => isVisible(qsAny(R("selectTrigger"), el) || el);
+    const labeled = [];
     const fields = document.querySelectorAll("mat-form-field");
     for (const field of fields) {
       const label = field.querySelector("mat-label");
       const select = field.querySelector("mat-select");
-      if (select && label && textMatches(label, labels)) return select;
+      if (select && label && textMatches(label, labels)) labeled.push(select);
     }
-    return qsAny(R("dateSelectFallback"));
+    if (labeled.length) return labeled.find(shown) || labeled[0];
+    const fallback = qsaAny(R("dateSelectFallback"));
+    return fallback.find(shown) || fallback[0] || null;
   }
 
   /** mat-select 真正绑定 click 的是内部的 trigger，不是宿主元素。 */
@@ -302,7 +308,10 @@
 
   // ------------------------------------------------------------ 显示 / 全选
 
-  /** 找筛选栏的"显示"按钮。 */
+  /**
+   * 找筛选栏的"显示"按钮。
+   * 2026-12 改版后没有"显示"了，退回"刷新"按钮：它按当前筛选（含自定义日期）重新加载列表，作用一样。
+   */
   function findShowButton() {
     const direct = qsAny(R("showButton"));
     if (direct) return direct;
@@ -312,9 +321,27 @@
       Array.from(scope.querySelectorAll("button")).find(
         (b) =>
           textMatches(b, R("showButtonLabels")) &&
-          !b.closest("[class*='btn-download']")
-      ) || null
+          !b.closest("[class*='btn-download']") &&
+          // 改版后筛选弹层里有个"仅显示退款"复选框按钮，文案也含"显示"：只认看得见的、不是复选框的
+          !b.hasAttribute("btn-checkbox") && !b.querySelector("mat-checkbox") &&
+          isVisible(b)
+      ) || qsAny(R("refreshButton"))
     );
+  }
+
+  // ------------------------------------------------------------ 日期预设按钮（2026-12 改版）
+
+  /** 日期预设按钮组里的"自定义"按钮；页面没有预设按钮组（旧版下拉）时返回 null。 */
+  function findCustomPresetButton() {
+    const group = qsAny(R("datePresets"));
+    if (!group) return null;
+    const buttons = Array.from(group.querySelectorAll("button"));
+    if (!buttons.length) return null;
+    return buttons.find((b) => textMatches(b, R("customRangeLabels"))) || buttons[buttons.length - 1];
+  }
+
+  function isPresetActive(button) {
+    return !!button && (button.getAttribute("aria-checked") === "true" || button.hasAttribute("active"));
   }
 
   /**
@@ -624,19 +651,60 @@
 
   // ------------------------------------------------------------ 下载按钮
 
+  /** 新版下载菜单里文案匹配的那一项（菜单收起时也在 DOM 里，只是 display:none）。 */
+  function findMenuItem(labels) {
+    return qsaAny(R("downloadMenuItems")).find((b) => textMatches(b, labels)) || null;
+  }
+
   function findSummaryButton() {
-    return qsAny(R("summaryButton"));
+    return qsAny(R("summaryButton")) || findMenuItem(R("summaryMenuLabels"));
   }
 
   function findHistoryButton() {
-    return qsAny(R("historyButton"));
+    return qsAny(R("historyButton")) || findMenuItem(R("historyMenuLabels"));
   }
 
-  /** 按钮上 <small> 里的数字就是本次可下载的条数，0 条时按钮是 disabled。 */
+  /** 是不是新版下载菜单里的项（不是旧版带条数的独立按钮）。 */
+  function isMenuItem(button) {
+    return !!(button && button.closest && button.closest(".download-menu, [role='menu']"));
+  }
+
+  function findDownloadMenuToggle() {
+    return qsAny(R("downloadMenuToggle"));
+  }
+
+  /**
+   * 表格下方"已选择 N 个场次 · M 手"里 GG 自己算的选中数（2026-12 改版后条数挪到了这里）。
+   * 返回 { sessions, hands }；找不到或读不出两个数字时返回 null。
+   */
+  function selectionInfo() {
+    const el = qsAny(R("selectionSummary"));
+    if (!el) return null;
+    const nums = (el.textContent || "").match(/\d{1,3}(?:[,.\s  ']\d{3})+(?!\d)|\d+/g);
+    if (!nums || nums.length < 2) return null;
+    const n = (x) => parseInt(x.replace(/\D/g, ""), 10);
+    return { sessions: n(nums[0]), hands: n(nums[nums.length - 1]) };
+  }
+
+  /** 勾上的行数（读不到 GG 的选中数时的兜底）。 */
+  function checkedRowCount() {
+    return findRowCheckboxes().filter((b) => b.tagName === "INPUT" && b.checked).length;
+  }
+
+  /**
+   * 本次可下载的条数。
+   * 旧版：按钮上 <small> 里的数字（手牌按钮是手数），0 条时按钮是 disabled。
+   * 新版（2026-12）：菜单上没有数字，用勾上的行数（场次）代替 —— 手牌也只能按场次算，手数看不到了。
+   */
   function downloadCount(button) {
     if (!button) return 0;
     const small = qsAny(R("downloadCountText"), button);
-    return small ? parseCount(small.textContent) : 0;
+    if (small) return parseCount(small.textContent);
+    if (!isMenuItem(button)) return 0;
+    // 和旧版按钮一致：概要按钮是场次数，手牌按钮是手数
+    const info = selectionInfo();
+    if (info) return textMatches(button, R("historyMenuLabels")) ? info.hands : info.sessions;
+    return checkedRowCount();
   }
 
   // "8,411 游戏历史记录" 是 8411：只取开头一串数字会读成 8（线上核对就因此把按钮条数记错）。
@@ -651,7 +719,8 @@
   function isDownloadReady(button) {
     if (!button) return false;
     if (button.disabled || button.getAttribute("disabled") !== null) return false;
-    if (!isVisible(button)) return false;
+    // 新版菜单项在用户展开菜单前不可见，仍需提示用户开始下载。
+    if (!isMenuItem(button) && !isVisible(button)) return false;
     return downloadCount(button) > 0;
   }
 
@@ -912,7 +981,8 @@
    * 这两个找不到就说明页面结构变了，当前规则已经不适用。
    */
   function rulesLookBroken() {
-    return !findDateSelect() || !findShowButton();
+    // 新版是日期预设按钮，旧版是日期下拉：有一个就行
+    return !(findCustomPresetButton() || findDateSelect()) || !findShowButton();
   }
 
   /** 自检：把关键元素的命中情况打成一张表，排查"解析不了"时最有用。 */
@@ -922,6 +992,7 @@
       pageType: detectPageType(),
       rulesVersion: RULES.version,
       rulesSource,
+      datePresets: findCustomPresetButton() ? `有（自定义${isPresetActive(findCustomPresetButton()) ? "已选" : "未选"}）` : "无",
       dateSelect: !!findDateSelect(),
       showButton: !!findShowButton(),
       selectAllCheckbox: !!findSelectAllCheckbox(),
@@ -948,6 +1019,8 @@
     waitFor,
     // 日期下拉
     findDateSelect,
+    findCustomPresetButton,
+    isPresetActive,
     selectTrigger,
     isSelectOpen,
     listOpenOptions,
@@ -989,6 +1062,10 @@
     toggleRow,
     // 下载
     findSummaryButton,
+    isMenuItem,
+    findDownloadMenuToggle,
+    checkedRowCount,
+    selectionInfo,
     findHistoryButton,
     downloadCount,
     parseCount,

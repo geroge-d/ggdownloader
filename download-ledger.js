@@ -78,6 +78,12 @@
 
   const makeId = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 
+  function downloadTicket(file) {
+    // Chrome 在重名文件后加 (1)、(2) 等后缀。
+    const m = /(?:^|[\\/])([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?: \(\d+\))?\.zip$/i.exec(file || "");
+    return m ? m[1].toLowerCase() : null;
+  }
+
   // 实时GTO核对后判定为"没下到"的状态；count_diff 只是条数对不上，算警告不算缺
   const VERIFY_BAD = ["interrupted", "not_detected", "file_missing", "unreadable", "wrong_kind", "wrong_range"];
   const VERIFY_OK = ["ok", "count_diff"];
@@ -160,6 +166,7 @@
     KINDS,
     PAGE_TYPES,
     localIso,
+    downloadTicket,
 
     /**
      * 追加一条记录。必填：pageType, kind, from, to, status。
@@ -231,10 +238,10 @@
     },
 
     /**
-     * 把浏览器下载（background.js 记的 ggDownloads）按时间对到"点了下载"的记录上。
+     * 把浏览器下载（background.js 记的 ggDownloads）对到"点了下载"的记录上。
      *
-     * 用户是一次一次按顺序点的，每点一次 GG 就开始一个下载，所以按点击时间排好，
-     * 每条取"点击后最早开始、还没被占用"的那个下载即可。已经对上的保持不变，只刷新状态。
+     * 新版菜单对应的下载窗口和 ZIP 使用同一个 GG 文件编号。旧的下载记录按点击时间匹配，
+     * 跳过已经知道归属的 ZIP。已经对上的保持不变，只刷新状态。
      * 返回新数组，每条 clicked 记录多一个 download 字段（对不上的为 null）。
      *
      * 但下载不一定按点击顺序开始：手牌包大，GG 打包慢，下一批概要的下载可能先开始，
@@ -263,14 +270,19 @@
         const k = knownKind.get(d.id);
         return !k || k === "mixed" || k === e.kind;
       };
+      const reservedTickets = new Set(out.map((e) => e.siteDownloadTicket).filter(Boolean));
       const pool = (downloads || []).filter((d) => !used.has(d.id)).sort((a, b) => a.startTime - b.startTime);
       const clicks = out
         .filter((e) => e.status === "clicked" && e.clickedAtMs && !(e.download && e.download.id != null))
         .sort((a, b) => a.clickedAtMs - b.clickedAtMs);
       const WINDOW = 15 * 60 * 1000;
       for (const e of clicks) {
-        const i = pool.findIndex((d) => d.startTime >= e.clickedAtMs - 3000 && d.startTime <= e.clickedAtMs + WINDOW &&
-          fits(e, d));
+        const i = pool.findIndex((d) => {
+          if (!fits(e, d)) return false;
+          const ticket = downloadTicket(d.file);
+          if (e.siteDownloadTicket) return ticket === e.siteDownloadTicket;
+          return !reservedTickets.has(ticket) && d.startTime >= e.clickedAtMs - 3000 && d.startTime <= e.clickedAtMs + WINDOW;
+        });
         if (i >= 0) {
           e.download = Object.assign({}, pool[i]);
           pool.splice(i, 1);

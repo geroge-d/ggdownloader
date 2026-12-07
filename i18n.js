@@ -32,7 +32,7 @@ const I18N = {
     notice: "注意事项",
     notice_1: "1. 下载过程中鼠标请勿频繁操作页面。",
     notice_2: "2. 若遇到异常、卡顿、操作无反应，请刷新页面后重新操作。",
-    notice_3: "3. 每批都会高亮下载按钮并一直等你点击，不点不会继续；要中断请点\"停止\"。",
+    notice_3: "3. 点击开始同步后，扩展会自动下载每批文件。要中断请点\"停止\"。",
     notice_4: "4. 本插件支持锦标赛、极速现金局、德州扑克、奥马哈（PLO）、神秘大逃杀、黄金转盘、全押或弃牌、短牌。",
     notice_5: "5. 同步区间和批次跨度均自动决定，无需手动设置。",
     help_link: "使用说明",
@@ -254,7 +254,7 @@ const I18N = {
     notice: "Notes",
     notice_1: "1. Please do not operate the page frequently during download.",
     notice_2: "2. If you encounter an exception、no response or freeze, please refresh the page and try again.",
-    notice_3: "3. Each batch highlights the download button and waits until you click it; press Stop to interrupt.",
+    notice_3: "3. Sync now downloads every batch automatically. Press Stop to interrupt.",
     notice_4: "4. Supports Tournaments, Rush & Cash, Hold'em, Omaha (PLO), Mystery Battle Royale, Spin & Gold, All-in or Fold and Short Deck.",
     notice_5: "5. The sync range and batch size are chosen automatically; no manual setup needed.",
     help_link: "Help",
@@ -474,4 +474,4 @@ function t(key, params) {
     });
   }
   return str;
-} 
+}

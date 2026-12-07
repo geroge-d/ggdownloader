@@ -20,9 +20,9 @@
   "use strict";
 
   const DEFAULT_RULES = {
-    version: 8,
-    updatedAt: "2026-11-02",
-    note: "Angular Material MDC (v15+/v19)",
+    version: 9,
+    updatedAt: "2026-12-08",
+    note: "Angular Material MDC (v15+/v19)；2026-12 改版：日期预设按钮 + 自定义范围 + 刷新按钮",
 
     // 页面类型识别：正则字符串（不带斜杠），对 location.href 匹配
     pageTypes: {
@@ -59,6 +59,16 @@
         "custom range",
         "customrange",
         "custom",
+      ],
+
+      // —— 日期预设按钮（2026-12 改版）——
+      // 日期不再是下拉框，而是一排单选按钮：24小时 / 7 天 / 30 天 / 自定义。
+      // 点"自定义"后旁边才出现日期范围输入框（mat-date-range-input）。
+      // 自定义按钮按 customRangeLabels 文案找，找不到就取最后一个。
+      datePresets: [
+        "app-search-filter .search-filter-presets",
+        ".search-filter-presets",
+        "app-search-filter [role='radiogroup']",
       ],
 
       // —— 日期范围输入 ——
@@ -99,6 +109,12 @@
         "button[btn-red].uppercase",
       ],
       showButtonLabels: ["显示", "顯示", "show", "search", "apply"],
+      // 改版后没有"显示"按钮了，筛选栏右边的"刷新"按钮按当前筛选重新加载列表，代替"显示"
+      refreshButton: [
+        "app-search-filter app-refresh-button button",
+        "app-refresh-button button",
+        "button.refresh-btn",
+      ],
       filterScope: ["app-search-filter", ".search-form-container"],
 
       // —— 表格 ——
@@ -212,6 +228,24 @@
         "app-download-button-game-session-hand .btn-download",
       ],
       downloadCountText: ["small"],
+      // 2026-12 改版：两个下载按钮合成一个"下载"图标，点开是菜单（游戏概括信息 / 游戏历史记录），菜单上没有条数。
+      // 菜单项按文案区分；条数改成数表格里勾上的行。
+      downloadMenuToggle: [
+        "app-download-button-game-session button.download-btn",
+        "button.download-btn",
+      ],
+      downloadMenuItems: [
+        "app-download-button-game-session .download-menu button",
+        ".download-menu [role='menuitemradio']",
+        ".download-menu button",
+      ],
+      summaryMenuLabels: ["游戏概括信息", "遊戲概括信息", "遊戲概要", "游戏概要", "summary"],
+      historyMenuLabels: ["游戏历史记录", "遊戲歷史記錄", "手牌历史", "手牌歷史", "hand history", "history"],
+      // 表格下方"已选择 94 个场次 · 5,960 手"：GG 自己算的选中场次和手数（以前在两个下载按钮上）
+      selectionSummary: [
+        "app-sessions .total-items span:last-child",
+        ".total-items span:last-child",
+      ],
 
       // 判断页面用的是不是 MDC 版 Material，只用于自检报告
       mdcProbe: [".mat-mdc-header-row", ".mat-mdc-select"],

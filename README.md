@@ -20,7 +20,7 @@ The main panel during a sync: sync status, progress, [RtGTO](https://www.rtgto.n
 - **One-click sync, no dates to pick**: the extension remembers how far each category has been synced. Click "Sync Now" and it fetches everything from then until today; the first sync starts from the earliest day GG still keeps.
 - **8 categories**: Tournaments (MTT), Mystery Battle Royale and Spin & Gold get game summaries and hand histories; Rush & Cash, Hold'em Cash, Omaha (PLO), All-in or Fold and Short Deck get hand histories.
 - **Gets as much as GG allows**: GG keeps summaries for 12 months and hand histories for 3 months, and the extension downloads within those limits. Batch size adjusts automatically to GG's per-download limits (500 summaries / 20,000 hands), and a single day over the limit is split up.
-- **You click download**: for every batch the extension highlights GG's download button and waits for your click before moving on. You can pause, resume or stop at any time.
+- **One-click downloads**. Select Sync now and the extension triggers every batch download in Chrome. You can pause, resume or stop at any time.
 - **Tournaments still running**: their summaries and hands so far are downloaded too; sync again after they finish to re-download the complete data from that day.
 - **Automatic checking with [RtGTO](https://www.rtgto.net)**: when [RtGTO](https://www.rtgto.net) is open on the same computer, downloaded files are handed to it to check and import. Dates missed because of a dropped network or similar show up under re-download, ready to fetch in one click.
 - **Activity log**: every step is logged and stays after refreshing or reopening the side panel. If something goes wrong, "Copy log" and send it to support.
