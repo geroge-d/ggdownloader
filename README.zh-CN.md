@@ -242,7 +242,7 @@ POST /gg-bridge/v1/sync-state  { "op": "advance", "pageType": "plo", "date": "20
 
 ## 开发者信息
 
-- 项目地址：[GitHub](https://github.com/gezhihua/gg-download)
+- 项目地址：[GitHub](https://github.com/geroge-d/ggdownloader)
 - 问题反馈：请在 GitHub 上提交 Issue
 - 贡献代码：欢迎提交 Pull Request
 

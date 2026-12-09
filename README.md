@@ -242,7 +242,7 @@ if migration fails, reading sync state reports an error (sync can't start) and i
 
 ## Developer
 
-- Repository: [GitHub](https://github.com/gezhihua/gg-download)
+- Repository: [GitHub](https://github.com/geroge-d/ggdownloader)
 - Bug reports: please open an Issue on GitHub
 - Contributions: Pull Requests welcome
 
