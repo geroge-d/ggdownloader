@@ -33,7 +33,7 @@
 - 仅支持 GGPoker 官方网站：
   - https://my.pokercraft.com/*
   - https://*.ggpoker.com/*
-  - https://gateway.realtimegto.com/*
+  - https://gateway.rtgto.net/*
 
 ## 安装方法
 

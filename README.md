@@ -33,7 +33,7 @@ The main panel during a sync: sync status, progress, [RtGTO](https://www.rtgto.n
 - Official GGPoker sites only:
   - https://my.pokercraft.com/*
   - https://*.ggpoker.com/*
-  - https://gateway.realtimegto.com/*
+  - https://gateway.rtgto.net/*
 
 ## Installation
 
