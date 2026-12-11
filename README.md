@@ -3,9 +3,9 @@
 **English** | [简体中文](README.zh-CN.md)
 
 A browser extension that helps GGPoker players download their game summaries and hand histories. Works in Chrome and Microsoft Edge.
-Downloaded records can be imported straight into [RtGTO](https://www.rtgto.net) for analysis.
+Downloaded records can be imported straight into [RtGTO](https://www.rtgto.net/en/) for analysis.
 
-Website: [www.rtgto.net](https://www.rtgto.net)
+Website: [www.rtgto.net](https://www.rtgto.net/en/)
 
 ## Screenshots
 
@@ -13,7 +13,7 @@ Website: [www.rtgto.net](https://www.rtgto.net)
   <img src="docs/images/sidepanel-en-main.png" width="300" alt="Main panel: sync status, progress, download check, activity log">
 </p>
 
-The main panel during a sync: sync status, progress, [RtGTO](https://www.rtgto.net) download check and activity log. Sample data shown.
+The main panel during a sync: sync status, progress, [RtGTO](https://www.rtgto.net/en/) download check and activity log. Sample data shown.
 
 ## Features
 
@@ -22,7 +22,7 @@ The main panel during a sync: sync status, progress, [RtGTO](https://www.rtgto.n
 - **Gets as much as GG allows**: GG keeps summaries for 12 months and hand histories for 3 months, and the extension downloads within those limits. Batch size adjusts automatically to GG's per-download limits (500 summaries / 20,000 hands), and a single day over the limit is split up.
 - **One-click downloads**. Select Sync now and the extension triggers every batch download in Chrome. You can pause, resume or stop at any time.
 - **Tournaments still running**: their summaries and hands so far are downloaded too; sync again after they finish to re-download the complete data from that day.
-- **Automatic checking with [RtGTO](https://www.rtgto.net)**: when [RtGTO](https://www.rtgto.net) is open on the same computer, downloaded files are handed to it to check and import. Dates missed because of a dropped network or similar show up under re-download, ready to fetch in one click.
+- **Automatic checking with [RtGTO](https://www.rtgto.net/en/)**: when [RtGTO](https://www.rtgto.net/en/) is open on the same computer, downloaded files are handed to it to check and import. Dates missed because of a dropped network or similar show up under re-download, ready to fetch in one click.
 - **Activity log**: every step is logged and stays after refreshing or reopening the side panel. If something goes wrong, "Copy log" and send it to support.
 - **Chinese and English interface**; works in Chrome and Edge.
 - **Your data stays local**: records are saved to the browser's download folder, and the extension doesn't upload your hands.
@@ -75,14 +75,14 @@ The main panel during a sync: sync status, progress, [RtGTO](https://www.rtgto.n
 6. When finished:
    - Records are saved to the browser's download folder
 
-## Download records and re-download ([RtGTO](https://www.rtgto.net) analysis module)
+## Download records and re-download ([RtGTO](https://www.rtgto.net/en/) analysis module)
 
 The extension can only confirm that the download button was **clicked**; it cannot confirm that the file actually finished downloading (a dropped network fails silently).
-So the result of every date range is recorded and handed to the [RtGTO](https://www.rtgto.net) analysis module for checking; missed ranges are imported back and re-downloaded.
+So the result of every date range is recorded and handed to the [RtGTO](https://www.rtgto.net/en/) analysis module for checking; missed ranges are imported back and re-downloaded.
 
 1. Recorded automatically during sync (`download-ledger.js`, stored as `ggDownloadLedger` in `chrome.storage.local`)
 2. Side panel "Download records" → export JSON / CSV
-3. The [RtGTO](https://www.rtgto.net) analysis module checks them and outputs the missing ranges
+3. The [RtGTO](https://www.rtgto.net/en/) analysis module checks them and outputs the missing ranges
 4. Side panel "Import check result" → "Re-download this category": downloads only the missed dates and kinds, without changing sync progress
 
 ### Export format (`format: "gg-download-ledger"`)
@@ -117,16 +117,16 @@ So the result of every date range is recorded and handed to the [RtGTO](https://
 
 Omitting `kind` re-downloads both kinds (non-tournament pages only have hand histories). Ranges older than GG's retention period can't be recovered; ranges later than the sync progress are left to the normal sync.
 
-### Automatic checking with [RtGTO](https://www.rtgto.net) (same computer)
+### Automatic checking with [RtGTO](https://www.rtgto.net/en/) (same computer)
 
-When [RtGTO](https://www.rtgto.net) starts, it listens on `127.0.0.1` (port 47651, falling back to 47652 and 47653 if taken). It accepts any local request
-with no origin check — this is just a local convenience channel. The extension side lives in `rtgto-bridge.js`; the [RtGTO](https://www.rtgto.net) side in
+When [RtGTO](https://www.rtgto.net/en/) starts, it listens on `127.0.0.1` (port 47651, falling back to 47652 and 47653 if taken). It accepts any local request
+with no origin check — this is just a local convenience channel. The extension side lives in `rtgto-bridge.js`; the [RtGTO](https://www.rtgto.net/en/) side in
 `pokermaster/lib/modules/as/service/gg_bridge/`.
 
 1. When the user clicks GG's download button, the content script notifies the background worker, which uses `chrome.downloads`
    to track downloads started within the next 15 minutes (`ggDownloads`: file path, complete / interrupted).
 2. The side panel matches downloads to each `clicked` record by click time (`GG_LEDGER.attachDownloads`).
-3. After every sync / re-download round (or right after connecting to [RtGTO](https://www.rtgto.net)), the side panel calls `POST /gg-bridge/v1/verify`:
+3. After every sync / re-download round (or right after connecting to [RtGTO](https://www.rtgto.net/en/)), the side panel calls `POST /gg-bridge/v1/verify`:
 
    ```json
    { "protocol": 1, "extensionVersion": "1.3.1", "downloadDir": "C:\\Users\\me\\Downloads",
@@ -134,22 +134,22 @@ with no origin check — this is just a local convenience channel. The extension
                     "count": 95, "download": { "file": "C:\\…\\000001a0-….zip", "state": "complete" } } ] }
    ```
 
-4. [RtGTO](https://www.rtgto.net) opens each file: whether it finished downloading, whether it can be read, whether the kind is right, and whether the file count matches the count on the button;
+4. [RtGTO](https://www.rtgto.net/en/) opens each file: whether it finished downloading, whether it can be read, whether the kind is right, and whether the file count matches the count on the button;
    after importing and moving it to the backup folder it returns a `status` per entry (`ok` / `count_diff` / `downloading` / `interrupted` /
    `not_detected` / `file_missing` / `unreadable` / `wrong_kind`) plus `missing` (in `gg-missing-ranges` format).
 5. The extension writes the results back to the records (`verify` field); dates that weren't downloaded go into the re-download list automatically.
 
-When a sync starts, the side panel checks whether [RtGTO](https://www.rtgto.net) is open and points the user to "GG data import" to see the check status.
+When a sync starts, the side panel checks whether [RtGTO](https://www.rtgto.net/en/) is open and points the user to "GG data import" to see the check status.
 
-### Sync state is stored in [RtGTO](https://www.rtgto.net)
+### Sync state is stored in [RtGTO](https://www.rtgto.net/en/)
 
-How far each category (`tournament` / `rushAndCash` / `holdem` / `plo` / `battleRoyale` / `spinAndGold` / `aof` / `shortDeck`) has been synced is stored in [RtGTO](https://www.rtgto.net)'s hand database
-(`gg_sync_state` table, [RtGTO](https://www.rtgto.net) side `gg_sync_state_store.dart`). The extension keeps no copy (`sync-state.js` goes through the background worker):
+How far each category (`tournament` / `rushAndCash` / `holdem` / `plo` / `battleRoyale` / `spinAndGold` / `aof` / `shortDeck`) has been synced is stored in [RtGTO](https://www.rtgto.net/en/)'s hand database
+(`gg_sync_state` table, [RtGTO](https://www.rtgto.net/en/) side `gg_sync_state_store.dart`). The extension keeps no copy (`sync-state.js` goes through the background worker):
 
-- No record for a category in [RtGTO](https://www.rtgto.net) = never synced; sync starts from the earliest day GG still keeps;
-- Clearing hands in [RtGTO](https://www.rtgto.net) clears the sync state too, so the next sync starts over; switching databases or restoring a backup carries the sync state with the database;
-- "Clear sync record" in the extension clears that category's sync state in [RtGTO](https://www.rtgto.net); imported data is not deleted;
-- If [RtGTO](https://www.rtgto.net) can't be reached (or is too old), sync can't start — without knowing where to start, it must not assume "never synced" and re-download everything.
+- No record for a category in [RtGTO](https://www.rtgto.net/en/) = never synced; sync starts from the earliest day GG still keeps;
+- Clearing hands in [RtGTO](https://www.rtgto.net/en/) clears the sync state too, so the next sync starts over; switching databases or restoring a backup carries the sync state with the database;
+- "Clear sync record" in the extension clears that category's sync state in [RtGTO](https://www.rtgto.net/en/); imported data is not deleted;
+- If [RtGTO](https://www.rtgto.net/en/) can't be reached (or is too old), sync can't start — without knowing where to start, it must not assume "never synced" and re-download everything.
 
 ```
 GET  /gg-bridge/v1/sync-state  -> { "states": { "plo": { "lastSyncedDate": "2026-09-30", "lastDataSyncAt": 1790000000000, "batches": 12, "days": 90 } } }
@@ -161,10 +161,10 @@ POST /gg-bridge/v1/sync-state  { "op": "advance", "pageType": "plo", "date": "20
 ```
 
 Older versions of the extension stored sync state locally (`ggSyncState`). After upgrading, before the first read or write of sync state, the extension hands each category
-to [RtGTO](https://www.rtgto.net) with `migrate`: if [RtGTO](https://www.rtgto.net) already has a record for that category it wins; otherwise [RtGTO](https://www.rtgto.net) takes the local one. The local copy is deleted only after every category is handed over;
+to [RtGTO](https://www.rtgto.net/en/) with `migrate`: if [RtGTO](https://www.rtgto.net/en/) already has a record for that category it wins; otherwise [RtGTO](https://www.rtgto.net/en/) takes the local one. The local copy is deleted only after every category is handed over;
 if migration fails, reading sync state reports an error (sync can't start) and it is retried next time.
 
-`advance` only moves forward and `rewind` only moves back (enforced by [RtGTO](https://www.rtgto.net)). These endpoints require `protocol` ≥ 2 in [RtGTO](https://www.rtgto.net)'s `hello`.
+`advance` only moves forward and `rewind` only moves back (enforced by [RtGTO](https://www.rtgto.net/en/)). These endpoints require `protocol` ≥ 2 in [RtGTO](https://www.rtgto.net/en/)'s `hello`.
 
 ## Architecture
 
@@ -217,7 +217,7 @@ if migration fails, reading sync state reports an error (sync can't start) and i
 
 3. Where are the downloaded records?
    - In the browser's download folder
-   - Import them into [RtGTO](https://www.rtgto.net) to get analysis results
+   - Import them into [RtGTO](https://www.rtgto.net/en/) to get analysis results
 
 4. Login fails.
    - Check your username and password
@@ -250,7 +250,7 @@ if migration fails, reading sync state reports an error (sync can't start) and i
 
 This project is licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE): free to use, modify and share for noncommercial purposes, such as personal use, study and research, and noncommercial organizations.
 
-**Commercial use requires a separate license.** Contact us through the [RtGTO](https://www.rtgto.net) website.
+**Commercial use requires a separate license.** Contact us through the [RtGTO](https://www.rtgto.net/en/) website.
 
 ## Packaging
 
@@ -260,8 +260,8 @@ python build.py
 ```
 Don't use `Compress-Archive`: it writes zip paths with backslashes, and Chrome / Edge fail to load the package.
 
-[RtGTO](https://www.rtgto.net) ships with a bundled copy of the extension ("GG data import" → "Install GG data download extension" extracts it to the `GGDownloadExtension` folder in [RtGTO](https://www.rtgto.net)'s data directory).
-To update the bundled copy, add `--copy-to` to copy the package to `assets/gg_extension/gg-download-extension.zip` in the [RtGTO](https://www.rtgto.net) repository:
+[RtGTO](https://www.rtgto.net/en/) ships with a bundled copy of the extension ("GG data import" → "Install GG data download extension" extracts it to the `GGDownloadExtension` folder in [RtGTO](https://www.rtgto.net/en/)'s data directory).
+To update the bundled copy, add `--copy-to` to copy the package to `assets/gg_extension/gg-download-extension.zip` in the [RtGTO](https://www.rtgto.net/en/) repository:
 ```shell
 python build.py --copy-to <RtGTO repository>/assets/gg_extension
 ```
