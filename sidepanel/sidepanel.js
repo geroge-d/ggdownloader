@@ -1310,8 +1310,13 @@ loginBtn && loginBtn.addEventListener('click', function() {
 });
 
 // 注册按钮事件
+// 官网按界面语言走：英文界面去英文站 /en/，否则中文站
+function rtgtoSiteUrl() {
+  return currentLang === 'en' ? 'https://www.rtgto.net/en/' : 'https://www.rtgto.net/';
+}
+
 registerBtn && registerBtn.addEventListener('click', function() {
-  window.open('https://www.rtgto.net/#/', '_blank');
+  window.open(rtgtoSiteUrl() + '#/', '_blank');
 });
 
 // 清空按钮
@@ -1375,6 +1380,8 @@ function updateI18nText() {
     const key = el.getAttribute('data-i18n-placeholder');
     el.setAttribute('placeholder', t(key));
   });
+  const homeLink = document.getElementById('home-link');
+  if (homeLink) homeLink.href = rtgtoSiteUrl();
   // 按钮高亮
   if (currentLang === 'zh') {
     langZh.style.color = '#38bdf8';
